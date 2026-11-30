@@ -126,7 +126,7 @@ A workaround using RDKit's alternative scaffold extraction implementation was re
 
 The workaround passed full-dataset extraction and partition integrity checks. Its equivalence to the standard implementation has not been independently verified.
 
-Alternative split training and dashboard integration are planned for the next development milestone.
+Alternative random and scaffold split training and evaluation have been completed. These results are documented separately from the RQ1 dashboard. The dashboard retains the original reference model until the shared configuration is confirmed.
 
 ## 5. Model Architectures
 
@@ -489,8 +489,8 @@ Some earlier checkpoint filenames follow previous naming conventions. The existi
 
 ### Planned
 
-- [ ] Alternative split model training
-- [ ] Comparison of random and scaffold split performance
+- [x] Alternative split model training
+- [x] Comparison of random and scaffold split performance
 - [ ] Dashboard integration of split comparisons
 - [ ] Final shared model and checkpoint selection
 - [ ] Explanation method evaluation — RQ2
@@ -525,3 +525,105 @@ Some earlier checkpoint filenames follow previous naming conventions. The existi
 University Visual Analytics Project — Understanding Molecular Predictions
 
 Current milestone: RQ1 and model performance investigation.
+
+---
+
+## Latest Experimental Findings
+
+### Dataset Split Sensitivity
+
+The optimized two-layer GAT was evaluated using three
+dataset partitioning strategies with fixed training settings.
+
+| Split | Validation RMSE | Validation MAE | Test RMSE | Test MAE |
+|---|---:|---:|---:|---:|
+| Random 42 | 0.7346 | 0.5373 | 0.7792 | 0.5319 |
+| Random 123 | 0.7213 | 0.5075 | 0.7669 | 0.5492 |
+| Scaffold 42 | 0.9004 | 0.7104 | 1.1297 | 0.8290 |
+
+The scaffold-separated evaluation produced higher prediction
+errors than both random partitions. Differences in molecular
+composition and target distributions should be considered
+when interpreting these results.
+
+### Message-Passing Depth
+
+Experiment E19 investigated a four-layer GAT while retaining
+the original dataset partition and other training settings.
+
+| Metric | Two-layer GAT | Four-layer GAT |
+|---|---:|---:|
+| Trainable parameters | 5057 | 13633 |
+| Training RMSE | 0.6523 | 0.5269 |
+| Training MAE | 0.4836 | 0.3878 |
+| Validation RMSE | 0.7346 | 0.6581 |
+| Validation MAE | 0.5373 | 0.4547 |
+| Validation R2 | 0.8953 | 0.9160 |
+| Test RMSE | 0.7792 | Not evaluated |
+| Test MAE | 0.5319 | Not evaluated |
+
+The four-layer architecture achieved a 10.41% reduction
+in validation RMSE and a 15.38% reduction in validation MAE
+relative to the optimized two-layer GAT.
+
+Compared with the original GCN baseline, validation RMSE
+decreased by approximately 46.91%.
+
+### Molecular-Size Analysis
+
+A paired comparison of the same 113 validation molecules
+showed that 68 predictions improved and 45 deteriorated.
+
+| Molecular size | Count | RMSE reduction | MAE reduction |
+|---|---:|---:|---:|
+| Small (1-10 atoms) | 47 | 14.41% | 24.29% |
+| Medium (11-20 atoms) | 49 | 16.55% | 11.72% |
+| Large (21+ atoms) | 17 | -1.78% | 9.25% |
+
+Increasing message-passing depth improved overall validation
+performance but did not specifically resolve prediction
+difficulties for larger molecules.
+
+The analysis remains exploratory because the deeper model
+has more parameters, was evaluated using one training seed,
+and shares the repeatedly used validation partition.
+
+### Current Model Status
+
+- Best preliminary validation model: Four-layer GAT (E19).
+- Validation RMSE: 0.6581 logS units.
+- Validation MAE: 0.4547 logS units.
+- Validation R2: 0.9160.
+- Dashboard reference model: Two-layer GAT (E11).
+- Four-layer test evaluation: Not performed.
+- Final shared model: Subject to instructor specifications.
+
+### Completed Additional Experiments
+
+- [x] Alternative random split training
+- [x] Scaffold split training
+- [x] Dataset split performance comparison
+- [x] Four-layer GAT implementation
+- [x] Message-passing depth comparison
+- [x] Paired molecular-size error analysis
+
+### Additional Source Files
+
+    src/
+    |-- train_split_comparison.py
+    |-- evaluate_split_comparison.py
+    |-- model_deep.py
+    |-- train_depth_comparison.py
+    |-- analyze_depth_comparison.py
+
+### Additional Experimental Outputs
+
+    experiments/
+    |-- split_comparison/
+    |   |-- final_evaluation/
+    |-- depth_comparison/
+
+Detailed configurations, quantitative results, interpretations
+and experimental limitations are available in
+[EXPERIMENTS.md](EXPERIMENTS.md).
+

@@ -1,222 +1,2180 @@
+
 from pathlib import Path
+
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-st.set_page_config(page_title='Understanding Molecular Predictions', page_icon='🧪', layout='wide', initial_sidebar_state='expanded')
+
+# ==================================================
+# 1. Configuration
+# ==================================================
+
+st.set_page_config(
+    page_title="Understanding Molecular Predictions",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / 'experiments/dashboard_data'
-PROPS = ['Molecular Weight','Polar Surface Area','Number of Rings','Number of Rotatable Bonds','Number of H-Bond Donors','Minimum Degree','LogP','Number of H-Bond Acceptors','Number of Aromatic Rings','Heavy Atom Count','Fraction Csp3','Number of Heteroatoms','Molar Refractivity','Number of Atoms','Number of Bonds']
-SPLITS = ['Training','Validation','Testing']
-COLORS = {'Training':'#2563eb','Validation':'#d97706','Testing':'#0d9488'}
+
+DATA = ROOT / "experiments/dashboard_data"
+ASSETS = ROOT / "dashboard/assets/molecules"
+
+# Provisional experimental configuration
+
+MODEL = "GAT"
+SEED = 42
+SPLIT = "Testing"
+SPLIT_METHOD = "Original random split"
+
+PROPERTIES = [
+    "Molecular Weight",
+    "Polar Surface Area",
+    "Number of Rings",
+    "Number of Rotatable Bonds",
+    "Number of H-Bond Donors",
+    "Minimum Degree",
+    "LogP",
+    "Number of H-Bond Acceptors",
+    "Number of Aromatic Rings",
+    "Heavy Atom Count",
+    "Fraction Csp3",
+    "Number of Heteroatoms",
+    "Molar Refractivity",
+    "Number of Atoms",
+    "Number of Bonds"
+]
+
+TEAL = "#0D9488"
+BLUE = "#2563EB"
+RED = "#B91C1C"
+GRAY = "#64748B"
+
+SPLIT_ORDER = [
+    "Training",
+    "Validation",
+    "Testing"
+]
+
+RANGE_ORDER = [
+    "≤ -6",
+    "-6 to -4",
+    "-4 to -2",
+    "-2 to 0",
+    "> 0"
+]
+
+MODEL_SETTINGS = {
+    "Architecture": MODEL,
+    "Training seed": str(SEED),
+    "Atomic input features": "6",
+    "Message-passing layers": "2",
+    "Hidden dimension": "64",
+    "Attention heads": "4 in first layer",
+    "Graph pooling": "Mean + Sum + Max",
+    "Optimizer": "Adam",
+    "Loss function": "Mean Squared Error",
+    "Learning rate": "0.001",
+    "Dropout": "0.1",
+    "Batch size": "32",
+    "Maximum epochs": "300",
+    "Early stopping patience": "40",
+    "Best checkpoint epoch": "170",
+    "Checkpoint selection": "Minimum validation RMSE",
+    "Model selection partition": "Validation",
+    "Final evaluation partition": "Testing",
+    "Dataset split": SPLIT_METHOD
+}
+
+
+# ==================================================
+# 2. Load dashboard data
+# ==================================================
+
 @st.cache_data
-def load():
-    m = pd.read_csv(DATA/'all_molecules.csv')
-    p = pd.read_csv(DATA/'all_split_predictions.csv')
-    metrics = pd.read_csv(DATA/'all_split_metrics.csv')
-    d = p.merge(m,on=['molecule_id','split'],validate='many_to_one')
-    assert len(m)==1128 and len(d)==7896 and len(metrics)==21
-    assert d['Compound ID'].notna().all()
-    return m,d,metrics
+def load_data(model, seed, split):
+
+    molecules = pd.read_csv(
+        DATA / "all_molecules.csv"
+    )
+
+    predictions = pd.read_csv(
+        DATA / "all_split_predictions.csv"
+    )
+
+    metrics = pd.read_csv(
+        DATA / "all_split_metrics.csv"
+    )
+
+    selected = predictions[
+        (predictions["model"] == model)
+        & (predictions["seed"] == seed)
+        & (predictions["split"] == split)
+    ].copy()
+
+    if selected.empty:
+        raise ValueError(
+            "No predictions found for the "
+            "selected experimental configuration."
+        )
+
+    data = selected.merge(
+        molecules,
+        on=["molecule_id", "split"],
+        validate="one_to_one"
+    )
+
+    if len(data) != len(selected):
+        raise ValueError(
+            "Incomplete molecule and prediction merge."
+        )
+
+    if data["molecule_id"].duplicated().any():
+        raise ValueError(
+            "Duplicate molecule predictions."
+        )
+
+    required = [
+        "actual_logS",
+        "predicted_logS",
+        "Compound ID",
+        "smiles"
+    ]
+
+    if data[required].isna().any().any():
+        raise ValueError(
+            "Missing values in required columns."
+        )
+
+    for prop in PROPERTIES:
+
+        data[prop] = pd.to_numeric(
+            data[prop],
+            errors="coerce"
+        )
+
+    data["error"] = (
+        data["predicted_logS"]
+        - data["actual_logS"]
+    )
+
+    data["absolute_error"] = (
+        data["error"].abs()
+    )
+
+    data["squared_error"] = (
+        data["error"] ** 2
+    )
+
+    selected_metrics = metrics[
+        (metrics["model"] == model)
+        & (metrics["seed"] == seed)
+    ].copy()
+
+    selected_metrics["split"] = pd.Categorical(
+        selected_metrics["split"],
+        categories=SPLIT_ORDER,
+        ordered=True
+    )
+
+    selected_metrics = (
+        selected_metrics.sort_values("split")
+    )
+
+    return molecules, data, selected_metrics
+
+
 try:
-    m,d,metrics=load()
-except Exception as e:
-    st.error(f'Unable to load dashboard data: {e}'); st.stop()
 
-def chart(fig, **kwargs):
-    fig.update_layout(margin=dict(l=15,r=15,t=35,b=15),legend_title_text='')
-    return st.plotly_chart(fig,width="stretch",**kwargs)
+    molecules, data, split_metrics = load_data(
+        MODEL,
+        SEED,
+        SPLIT
+    )
 
-def select():
-    a,b,c=st.columns(3)
-    model=a.selectbox('Model',['GCN','GAT','GINE'],index=1)
-    seed=b.selectbox('Training seed',sorted(d.loc[d.model==model,'seed'].unique()))
-    split=c.selectbox('Dataset partition',SPLITS,index=2)
-    return d[(d.model==model)&(d.seed==seed)&(d.split==split)].copy()
+except Exception as error:
 
-def scores(q):
-    if q.empty: return
-    a,b,c,e=st.columns(4)
-    a.metric('Molecules',len(q)); b.metric('RMSE',f'{q.squared_error.mean()**.5:.4f}'); c.metric('MAE',f'{q.absolute_error.mean():.4f}')
-    den=((q.actual_logS-q.actual_logS.mean())**2).sum()
-    e.metric('R²',f'{1-q.squared_error.sum()/den:.4f}' if den else 'N/A')
+    st.error(
+        f"Unable to load dashboard data: {error}"
+    )
 
-def structure(mid):
-    path=ROOT/'dashboard/assets/molecules'/f'{int(mid)}.svg'
-    if path.exists(): st.image(str(path),width=300)
-    else: st.caption('Structure unavailable')
+    st.stop()
 
-def inspect(q,key):
-    if q.empty: return
-    ids=q.molecule_id.unique().tolist()
-    names=q.drop_duplicates('molecule_id').set_index('molecule_id')['Compound ID'].to_dict()
-    mid=st.selectbox('Inspect molecule',ids,format_func=lambda i:f'{i} — {names[i]}',key=key)
-    r=q[q.molecule_id==mid].iloc[0]
-    a,b=st.columns(2)
-    with a: structure(mid)
-    with b:
-        st.write(r['Compound ID']); st.code(r.smiles)
-        st.write(f"Measured log S: {r['Measured logS']:.4f}")
-        if 'predicted_logS' in r: st.write(f'Predicted: {r.predicted_logS:.4f} | Absolute error: {r.absolute_error:.4f}')
-        with st.expander('Molecular characteristics'): st.dataframe(pd.to_numeric(r[PROPS], errors='coerce').rename('Value').to_frame())
-    return mid
 
-def records(q,key):
-    order=st.selectbox('Sort predictions',['Highest absolute error','Lowest absolute error','Most overpredicted','Most underpredicted'],key=key+'sort')
-    col='absolute_error' if 'absolute' in order else 'error'
-    q=q.sort_values(col,ascending=order in ['Lowest absolute error','Most underpredicted'])
-    term=st.text_input('Search name, ID or SMILES',key=key+'search')
-    if term: q=q[q[['Compound ID','smiles','molecule_id']].astype(str).apply(lambda s:s.str.contains(term,case=False,regex=False)).any(axis=1)]
-    st.dataframe(q[['molecule_id','Compound ID','actual_logS','predicted_logS','error','absolute_error']],hide_index=True)
-    st.download_button('Download records',q.to_csv(index=False),file_name='predictions.csv',key=key+'download')
-    return q
+# ==================================================
+# 3. Evaluation metrics
+# ==================================================
 
-def ranges(q):
-    q=q.copy(); q['Range']=pd.cut(q.actual_logS,[-float('inf'),-6,-4,-2,0,float('inf')],labels=['≤ −6','(−6, −4]','(−4, −2]','(−2, 0]','> 0'])
-    return q.groupby('Range',observed=True).agg(MAE=('absolute_error','mean'),MSE=('squared_error','mean'),Bias=('error','mean'),Molecules=('molecule_id','size')).reset_index().assign(RMSE=lambda x:x.MSE**.5)
+rmse = data["squared_error"].mean() ** 0.5
 
-def correlations(q,col):
-    return pd.DataFrame([{'Property':p,'Pearson':q[p].corr(q[col]),'Spearman':q[p].rank().corr(q[col].rank())} for p in PROPS]).dropna(subset=['Spearman']).sort_values('Spearman',key=lambda x:x.abs(),ascending=False)
+mae = data["absolute_error"].mean()
 
-# Compact native radio navigation, grouped by research question.
-if "active_page" not in st.session_state:
-    st.session_state.active_page = "Project Overview"
+denominator = (
+    (
+        data["actual_logS"]
+        - data["actual_logS"].mean()
+    ) ** 2
+).sum()
 
-NAV_ICONS = {
-    "Project Overview": ":material/dashboard:",
-    "Dataset Explorer": ":material/database:",
-    "Model Performance": ":material/monitoring:",
-    "Prediction Analysis": ":material/scatter_plot:",
-    "Molecular Property Analysis": ":material/tune:",
-    "Molecular Explorer": ":material/biotech:",
-    "RQ1 Key Findings": ":material/fact_check:",
-    "Experiment Lab": ":material/science:",
-}
+r2 = (
+    1 - data["squared_error"].sum() / denominator
+    if denominator > 0
+    else float("nan")
+)
 
-def nav_label(page):
-    return NAV_ICONS[page] + " " + ("Key Findings" if page == "RQ1 Key Findings" else page)
+mean_bias = data["error"].mean()
 
-NAV_GROUPS = {
-    "nav_overview": ["Project Overview", "Dataset Explorer"],
-    "nav_rq1": ["Model Performance", "Prediction Analysis", "Molecular Property Analysis", "Molecular Explorer", "RQ1 Key Findings"],
-    "nav_method": ["Experiment Lab"],
-}
 
-def change_page(key):
-    selected = st.session_state[key]
-    if selected is not None:
-        st.session_state.active_page = selected
-        for other in NAV_GROUPS:
-            if other != key:
-                st.session_state[other] = None
+# ==================================================
+# 4. Solubility range analysis
+# ==================================================
 
-# Initialize all radio groups before rendering any widget.
-for key, options in NAV_GROUPS.items():
-    if key not in st.session_state:
-        st.session_state[key] = st.session_state.active_page if st.session_state.active_page in options else None
+def solubility_summary(df):
 
-def nav_radio(key):
-    st.radio("Navigation", NAV_GROUPS[key], index=None,
-             key=key, format_func=nav_label, label_visibility="collapsed",
-             on_change=change_page, args=(key,))
+    result = df.copy()
 
-with st.sidebar:
-    st.markdown("## :material/biotech: Molecular Predictions")
-    nav_radio("nav_overview")
-    st.markdown("**RQ1 — Where does the model perform well, and where does it fail?**")
-    nav_radio("nav_rq1")
-    st.markdown("**RQ2 — How well does your assigned explanation method reflect the model’s behavior?**")
-    st.caption(":material/schedule: Upcoming phase")
-    st.markdown("**RQ3 — What can we learn by investigating individual molecules and their attributions?**")
-    st.caption(":material/schedule: Upcoming phase")
-    nav_radio("nav_method")
+    result["Solubility range"] = pd.cut(
+        result["actual_logS"],
+        bins=[
+            float("-inf"),
+            -6,
+            -4,
+            -2,
+            0,
+            float("inf")
+        ],
+        labels=RANGE_ORDER,
+        right=True
+    )
+
+    summary = (
+        result.groupby(
+            "Solubility range",
+            observed=True
+        )
+        .agg(
+            Molecules=("molecule_id", "count"),
+            MAE=("absolute_error", "mean"),
+            Bias=("error", "mean"),
+            MSE=("squared_error", "mean")
+        )
+        .reset_index()
+    )
+
+    summary["RMSE"] = (
+        summary["MSE"] ** 0.5
+    )
+
+    return summary
+
+
+ranges = solubility_summary(data)
+
+
+# ==================================================
+# 5. Molecular property correlations
+# ==================================================
+
+def calculate_correlations(values, errors):
+
+    paired = pd.DataFrame({
+        "Property": values,
+        "Error": errors
+    }).dropna()
+
+    if (
+        len(paired) < 2
+        or paired["Property"].nunique() < 2
+        or paired["Error"].nunique() < 2
+    ):
+
+        return float("nan"), float("nan")
+
+    pearson = paired["Property"].corr(
+        paired["Error"]
+    )
+
+    # Spearman correlation is Pearson correlation
+    # calculated on ranked observations.
+
+    spearman = paired["Property"].rank().corr(
+        paired["Error"].rank()
+    )
+
+    return pearson, spearman
+
+
+def property_correlations(df):
+
+    records = []
+
+    for prop in PROPERTIES:
+
+        pearson, spearman = calculate_correlations(
+            df[prop],
+            df["absolute_error"]
+        )
+
+        records.append({
+            "Property": prop,
+            "Pearson": pearson,
+            "Spearman": spearman
+        })
+
+    result = pd.DataFrame(records)
+
+    result = result.dropna(
+        subset=["Spearman"]
+    )
+
+    result["Strength"] = (
+        result["Spearman"].abs()
+    )
+
+    return result.sort_values(
+        "Strength",
+        ascending=False
+    )
+
+
+correlations = property_correlations(data)
+
+
+# ==================================================
+# 6. Reusable display functions
+# ==================================================
+
+def display_chart(fig, height=420, **kwargs):
+
+    fig.update_layout(
+        height=height,
+        margin=dict(
+            l=20,
+            r=20,
+            t=35,
+            b=20
+        ),
+        legend_title_text=""
+    )
+
+    return st.plotly_chart(
+        fig,
+        width="stretch",
+        **kwargs
+    )
+
+
+def display_metrics():
+
+    a, b, c, d = st.columns(4)
+
+    a.metric(
+        "Test molecules",
+        len(data)
+    )
+
+    b.metric(
+        "RMSE",
+        f"{rmse:.4f}"
+    )
+
+    c.metric(
+        "MAE",
+        f"{mae:.4f}"
+    )
+
+    d.metric(
+        "R²",
+        f"{r2:.4f}"
+    )
+
+
+def display_structure(molecule_id, width=280):
+
+    path = (
+        ASSETS
+        / f"{int(molecule_id)}.svg"
+    )
+
+    if path.exists():
+
+        st.image(
+            str(path),
+            width=width
+        )
+
+    else:
+
+        st.caption(
+            "Molecular structure unavailable."
+        )
+
+
+def display_molecule(row):
+
+    molecule_id = int(
+        row["molecule_id"]
+    )
+
+    st.markdown(
+        f"**{row['Compound ID']}**"
+    )
+
+    display_structure(molecule_id)
+
+    st.caption(
+        f"Molecule ID: {molecule_id}"
+    )
+
+    a, b, c = st.columns(3)
+
+    a.metric(
+        "Measured logS",
+        f"{row['actual_logS']:.4f}"
+    )
+
+    b.metric(
+        "Predicted logS",
+        f"{row['predicted_logS']:.4f}"
+    )
+
+    c.metric(
+        "Absolute error",
+        f"{row['absolute_error']:.4f}"
+    )
+
+    if row["error"] > 0:
+
+        direction = "Overprediction"
+
+    elif row["error"] < 0:
+
+        direction = "Underprediction"
+
+    else:
+
+        direction = "Exact prediction"
+
+    st.caption(
+        f"{direction} | "
+        f"Signed error: {row['error']:+.4f}"
+    )
+
+    with st.expander(
+        "Molecular characteristics and SMILES"
+    ):
+
+        properties = pd.DataFrame({
+            "Property": PROPERTIES,
+            "Value": [
+                row[p] for p in PROPERTIES
+            ]
+        })
+
+        st.dataframe(
+            properties.round(4),
+            hide_index=True,
+            width="stretch"
+        )
+
+        st.caption("SMILES")
+
+        st.code(
+            str(row["smiles"]),
+            language=None
+        )
+
+
+def select_molecule(df, key):
+
+    if df.empty:
+
+        st.info(
+            "No molecules match the selection."
+        )
+
+        return None
+
+    names = df.set_index(
+        "molecule_id"
+    )["Compound ID"].to_dict()
+
+    selected_id = st.selectbox(
+        "Select molecule",
+        options=df["molecule_id"].tolist(),
+        format_func=lambda i: (
+            f"{i} — {names[i]}"
+        ),
+        key=key
+    )
+
+    return df[
+        df["molecule_id"] == selected_id
+    ].iloc[0]
+
+
+def inspect_molecule(df, key):
+
+    row = select_molecule(
+        df,
+        key
+    )
+
+    if row is not None:
+
+        display_molecule(row)
+
+    return row
+
+
+def prediction_table(df):
+
+    columns = [
+        "molecule_id",
+        "Compound ID",
+        "actual_logS",
+        "predicted_logS",
+        "error",
+        "absolute_error"
+    ]
+
+    table = df[columns].copy()
+
+    table.columns = [
+        "ID",
+        "Molecule",
+        "Measured logS",
+        "Predicted logS",
+        "Signed error",
+        "Absolute error"
+    ]
+
+    st.dataframe(
+        table.round(4),
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Measured logS":
+                st.column_config.NumberColumn(
+                    format="%.4f"
+                ),
+            "Predicted logS":
+                st.column_config.NumberColumn(
+                    format="%.4f"
+                ),
+            "Signed error":
+                st.column_config.NumberColumn(
+                    format="%.4f"
+                ),
+            "Absolute error":
+                st.column_config.NumberColumn(
+                    format="%.4f"
+                )
+        }
+    )
+
+
+def solubility_chart(summary, metric="MAE"):
+
+    labels = {
+        "MAE": "Mean absolute error (logS)",
+        "Bias": "Mean signed error (logS)",
+        "RMSE": "Root mean squared error (logS)"
+    }
+
+    fig = px.bar(
+        summary,
+        x="Solubility range",
+        y=metric,
+        text="Molecules",
+        hover_data=[
+            "Molecules",
+            "MAE",
+            "RMSE",
+            "Bias"
+        ],
+        color_discrete_sequence=[TEAL],
+        labels={
+            metric: labels[metric]
+        }
+    )
+
+    fig.update_traces(
+        texttemplate="n=%{text}",
+        textposition="outside",
+        cliponaxis=False
+    )
+
+    fig.update_xaxes(
+        categoryorder="array",
+        categoryarray=RANGE_ORDER
+    )
+
+    if metric == "Bias":
+
+        fig.add_hline(
+            y=0,
+            line_dash="dash"
+        )
+
+    return fig
+
+
+def molecule_comparison_chart(rows):
+
+    records = []
+
+    for row in rows:
+
+        label = (
+            f"{row['Compound ID']} "
+            f"(ID {int(row['molecule_id'])})"
+        )
+
+        records.extend([
+            {
+                "Molecule": label,
+                "Type": "Measured",
+                "logS": row["actual_logS"]
+            },
+            {
+                "Molecule": label,
+                "Type": "Predicted",
+                "logS": row["predicted_logS"]
+            }
+        ])
+
+    comparison = pd.DataFrame(records)
+
+    fig = px.bar(
+        comparison,
+        x="Molecule",
+        y="logS",
+        color="Type",
+        barmode="group",
+        color_discrete_map={
+            "Measured": GRAY,
+            "Predicted": TEAL
+        },
+        labels={
+            "logS": "Aqueous solubility (logS)"
+        }
+    )
+
+    return fig
+
+
+def inspect_selected_point(event):
+
+    points = event.selection.points
+
+    if points:
+
+        customdata = points[0].get(
+            "customdata"
+        )
+
+        if customdata is not None:
+
+            selected_id = int(
+                customdata[0]
+            )
+
+            selected = data[
+                data["molecule_id"] == selected_id
+            ]
+
+            if not selected.empty:
+
+                display_molecule(
+                    selected.iloc[0]
+                )
+
+                return
+
+    st.caption(
+        "Select a point to inspect "
+        "the corresponding molecule."
+    )
+
+
+# ==================================================
+# 7. Sidebar navigation
+# ==================================================
+
+st.sidebar.title(
+    "Molecular Predictions"
+)
+
+st.sidebar.caption(
+    "Visual Analytics Project · WS 2026/27"
+)
+
+page = st.sidebar.radio(
+    "Navigation",
+    [
+        "Project Overview",
+        "Prediction Analysis",
+        "Molecular Property Analysis",
+        "Molecular Explorer",
+        "RQ1 Key Findings"
+    ]
+)
+
+st.sidebar.divider()
+
+st.sidebar.markdown(
+    "**Experimental configuration**"
+)
+
+st.sidebar.write(
+    f"Architecture: {MODEL}"
+)
+
+st.sidebar.write(
+    f"Training seed: {SEED}"
+)
+
+st.sidebar.write(
+    "Model selection: Validation"
+)
+
+st.sidebar.write(
+    f"Error analysis: {SPLIT}"
+)
+
+st.sidebar.caption(
+    SPLIT_METHOD
+)
+
+st.sidebar.caption(
+    "Provisional checkpoint pending "
+    "shared experimental configuration."
+)
+
+
+# ==================================================
+# 8. Project Overview
+# ==================================================
+
+if page == "Project Overview":
+
+    st.title(
+        "Understanding Molecular Predictions"
+    )
+
+    st.markdown(
+        "#### Graph Neural Networks for "
+        "Aqueous Solubility Prediction"
+    )
+
+    st.caption(
+        "Visual Analytics Project | "
+        "Winter Semester 2026/27"
+    )
+
     st.divider()
-    st.caption(f":material/database: ESOL · {len(m):,} molecules")
-    st.caption(":material/lock: Fixed 80/10/10 random split")
 
-page = st.session_state.active_page
+    # Research objective
 
-st.title(page)
-if page=='Project Overview':
-    st.markdown('**Understanding Molecular Predictions** — Where does the model perform well, and where does it fail?')
-    t=metrics[metrics.split=='Testing'].groupby('model').agg(RMSE=('rmse','mean'),MAE=('mae','mean'),Runs=('seed','size')).reset_index()
-    a,b,c,e=st.columns(4); a.metric('Molecules',len(m)); b.metric('Characteristics',len(PROPS)); c.metric('Candidate model','GAT'); e.metric('GAT mean test RMSE',f"{t.loc[t.model=='GAT','RMSE'].iloc[0]:.4f}")
-    st.subheader('Dataset partitions'); counts=m.groupby('split').size().reindex(SPLITS).rename('Molecules').reset_index(); chart(px.bar(counts,x='split',y='Molecules',color='split',color_discrete_map=COLORS,text='Molecules'))
-    st.subheader('How accurate are our predictions?'); chart(px.bar(t.melt(id_vars=['model','Runs'],value_vars=['RMSE','MAE'],var_name='Metric',value_name='Error'),x='model',y='Error',color='Metric',barmode='group',hover_data=['Runs']))
-    st.caption('Lower is better. GCN: one run; GAT and GINE: three runs each. GAT recommended by mean validation RMSE, pending shared-model discussion.')
-    st.write('ESOL → Molecular graphs → GNN training → Evaluation → Visual analytics')
-    with st.expander('Methodology and limitations'): st.write('Fixed random split; checkpoint selection by validation RMSE. Alternative splits remain outstanding. Test results are descriptive, not used for further tuning. Associations do not establish causation.')
-elif page=='Dataset Explorer':
-    splits=st.multiselect('Partitions',SPLITS,default=SPLITS); q=m[m.split.isin(splits)].copy()
-    lo,hi=float(m['Measured logS'].min()),float(m['Measured logS'].max()); bounds=st.slider('Measured log S range',lo,hi,(lo,hi)); q=q[q['Measured logS'].between(*bounds)]
-    p=st.selectbox('Molecular characteristic',PROPS)
-    with st.expander('Advanced property filter'):
-        lo,hi=float(m[p].min()),float(m[p].max())
-        if lo<hi: q=q[q[p].between(*st.slider(p,lo,hi,(lo,hi)))]
-    if q.empty: st.info('No molecules match.'); st.stop()
-    a,b=st.columns(2); a.metric('Molecules',len(q)); b.metric('Mean measured log S',f"{q['Measured logS'].mean():.3f}")
-    chart(px.histogram(q,x='Measured logS',color='split',barmode='overlay',histnorm='probability',opacity=.6,color_discrete_map=COLORS)); chart(px.box(q,x='split',y='Measured logS',color='split',color_discrete_map=COLORS)); chart(px.histogram(q,x=p,color='split',color_discrete_map=COLORS)); chart(px.scatter(q,x=p,y='Measured logS',color='split',hover_name='Compound ID',color_discrete_map=COLORS))
-    term=st.text_input('Search molecules'); q=q[q[['Compound ID','smiles','molecule_id']].astype(str).apply(lambda s:s.str.contains(term,case=False,regex=False)).any(axis=1)]
-    st.dataframe(q,hide_index=True); st.download_button('Download dataset selection',q.to_csv(index=False),'molecules.csv'); inspect(q,'dataset')
-elif page=='Model Performance':
-    metric=st.selectbox('Metric',['rmse','mae','r2']); models=st.multiselect('Models',['GCN','GAT','GINE'],default=['GCN','GAT','GINE']); q=metrics[metrics.model.isin(models)].copy(); q['Run']=q.model+' / '+q.seed.astype(str)
-    chart(px.bar(q,x='Run',y=metric,color='split',barmode='group',color_discrete_map=COLORS)); split=st.selectbox('Architecture comparison partition',SPLITS,index=2)
-    agg=q[q.split==split].groupby('model')[metric].agg(['mean','std','count']).reset_index(); chart(px.bar(agg,x='model',y='mean',error_y='std',hover_data=['count'])); st.dataframe(agg,hide_index=True)
-    st.caption('Error bars show sample standard deviation across seeds; undefined for the single GCN run.')
-    with st.expander('Metric definitions'): st.write('RMSE emphasizes large errors; MAE is average absolute error; R² measures improvement over predicting the partition mean. Lower RMSE/MAE and higher R² are better.')
-    with st.expander('Complete evaluation metrics'): st.dataframe(q,hide_index=True)
-elif page=='Prediction Analysis':
-    q=select(); scores(q); threshold=st.slider('Acceptable absolute error (log S)',0.,max(1.,float(q.absolute_error.max())),.5,.05); q['Tolerance']=q.absolute_error.le(threshold).map({True:'Within tolerance',False:'Above tolerance'})
-    st.metric('Within tolerance',f'{q.absolute_error.le(threshold).mean():.1%}',f'{q.absolute_error.le(threshold).sum()} of {len(q)} molecules',delta_color='off'); st.caption('Exploratory tolerance, not a universal accuracy standard.')
-    fig=px.scatter(q,x='actual_logS',y='predicted_logS',color='Tolerance',hover_name='Compound ID',hover_data=['absolute_error'],custom_data=['molecule_id']); lo=min(q.actual_logS.min(),q.predicted_logS.min()); hi=max(q.actual_logS.max(),q.predicted_logS.max()); fig.add_shape(type='line',x0=lo,y0=lo,x1=hi,y1=hi,line=dict(dash='dash',color='red')); fig.update_yaxes(scaleanchor='x',scaleratio=1)
-    event=chart(fig,on_select='rerun',selection_mode=('points','box','lasso'),key='prediction_'+str(q.experiment.iloc[0])+q.split.iloc[0]); ids=[p['customdata'][0] for p in event.selection.points if p.get('customdata')]; inspect(q[q.molecule_id.isin(ids)] if ids else q,'prediction_inspect')
-    st.subheader('Underprediction and overprediction distribution'); fig=px.histogram(q,x='error'); fig.add_vline(x=0,line_dash='dash'); chart(fig)
-    st.subheader('Prediction bias across solubility levels'); fig=px.scatter(q,x='actual_logS',y='error',hover_name='Compound ID'); fig.add_hline(y=0,line_dash='dash'); chart(fig); st.caption('Signed error = predicted − measured; positive means overprediction.')
-    st.subheader('Which solubility ranges are harder to predict?'); r=ranges(q); chart(px.bar(r,x='Range',y='MAE',hover_data=['Molecules','RMSE','Bias'],text='Molecules')); st.dataframe(r.drop(columns='MSE'),hide_index=True)
-    st.subheader('Prediction records'); f=st.radio('Tolerance filter',['All','Within tolerance','Above tolerance'],horizontal=True); records(q if f=='All' else q[q.Tolerance==f],'pred')
-elif page=='Molecular Property Analysis':
-    q=select(); p=st.selectbox('Molecular characteristic',PROPS); col=st.radio('Error measure',['absolute_error','error'],format_func=lambda x:'Absolute error' if x=='absolute_error' else 'Signed error',horizontal=True)
-    with st.expander('Advanced filters'):
-        lo,hi=float(q[p].min()),float(q[p].max());
-        if lo<hi: q=q[q[p].between(*st.slider('Property range',lo,hi,(lo,hi)))]
-    if q.empty: st.info('No matching molecules'); st.stop()
-    pear=q[p].corr(q[col]); spear=q[p].rank().corr(q[col].rank()); a,b,c=st.columns(3); a.metric('Molecules',len(q)); b.metric('Pearson',f'{pear:.3f}'); c.metric('Spearman',f'{spear:.3f}')
-    event=chart(px.scatter(q,x=p,y=col,color='actual_logS',hover_name='Compound ID',custom_data=['molecule_id']),on_select='rerun',key='property_'+p+col+str(q.experiment.iloc[0])+q.split.iloc[0]); ids=[x['customdata'][0] for x in event.selection.points if x.get('customdata')]; inspect(q[q.molecule_id.isin(ids)] if ids else q,'property_inspect')
-    st.caption(f'Observed Spearman association: {spear:.3f}. Positive values indicate increasing selected error measure with property rank; correlation is not causation.')
-    st.subheader('Average error by property group'); q['Group']=q[p].astype(str) if q[p].nunique()<=8 else pd.qcut(q[p],4,duplicates='drop').astype(str); g=q.groupby('Group',sort=False).agg(Error=(col,'mean'),Molecules=('molecule_id','size')).reset_index(); chart(px.bar(g,x='Group',y='Error',text='Molecules',hover_data=['Molecules'])); st.caption('Bar labels show molecule counts. Continuous properties use approximate quartile groups.')
-    st.subheader('Which characteristics are associated with prediction errors?'); r=correlations(q,col); chart(px.bar(r.sort_values('Spearman'),x='Spearman',y='Property',orientation='h',range_x=[-1,1]));
-    with st.expander('View correlation values'): st.dataframe(r,hide_index=True)
-elif page=='Molecular Explorer':
-    q=select(); q=records(q,'explore'); mid=inspect(q,'explore_inspect')
-    if mid is not None:
-        r=d[d.molecule_id==mid].copy(); r['Run']=r.model+' / '+r.seed.astype(str); st.subheader('Same molecule across checkpoints'); fig=px.bar(r,x='Run',y='predicted_logS'); fig.add_hline(y=r.actual_logS.iloc[0],line_dash='dash'); chart(fig); chart(px.bar(r,x='Run',y='absolute_error')); st.dataframe(r[['Run','actual_logS','predicted_logS','absolute_error']],hide_index=True)
-        other=st.selectbox('Compare with another molecule',q.molecule_id.tolist(),format_func=lambda i:f"{i} — {q.loc[q.molecule_id==i,'Compound ID'].iloc[0]}"); a,b=st.columns(2)
-        for c,i in [(a,mid),(b,other)]:
-            with c:
-                r=q[q.molecule_id==i].iloc[0]; st.write(r['Compound ID']); structure(i); st.write(f'Measured {r.actual_logS:.3f} | Predicted {r.predicted_logS:.3f} | Error {r.absolute_error:.3f}')
-elif page=='RQ1 Key Findings':
-    st.write('Where does the model perform well, and where does it fail?'); q=select(); scores(q)
-    st.subheader('1. Prediction accuracy'); st.write(f'{q.absolute_error.le(.5).sum()} of {len(q)} molecules ({q.absolute_error.le(.5).mean():.1%}) are within 0.5 log S; {q.absolute_error.le(1).mean():.1%} within 1 log S. These are exploratory tolerances.')
-    st.subheader('2. Solubility ranges'); r=ranges(q); best=r.loc[r.MAE.idxmin()]; worst=r.loc[r.MAE.idxmax()]; st.write(f'Lowest MAE: {best.Range} ({best.MAE:.3f}, n={best.Molecules}); highest MAE: {worst.Range} ({worst.MAE:.3f}, n={worst.Molecules}). Small groups warrant caution.'); chart(px.bar(r,x='Range',y='MAE',text='Molecules'))
-    st.subheader('3. Prediction bias'); st.write(f'Mean signed error: {q.error.mean():.4f}. Positive and negative errors can cancel.'); chart(px.bar(r,x='Range',y='Bias',hover_data=['Molecules']))
-    st.subheader('4. Molecular characteristics'); r=correlations(q,'absolute_error');
-    if not r.empty: st.write(f"Largest observed absolute rank association: {r.iloc[0].Property} (Spearman {r.iloc[0].Spearman:.3f}). Descriptors may be redundant; association is not causation."); chart(px.bar(r.head(8).sort_values('Spearman'),x='Spearman',y='Property',orientation='h',range_x=[-1,1]))
-    st.subheader('5. Accurate and inaccurate examples'); a,b=st.columns(2)
-    with a: st.write('Lowest errors'); inspect(q.nsmallest(5,'absolute_error'),'best')
-    with b: st.write('Highest errors'); inspect(q.nlargest(5,'absolute_error'),'worst')
-    st.subheader('6. Consistency across training seeds'); allruns=d[(d.model==q.model.iloc[0])&(d.split==q.split.iloc[0])]; g=allruns.groupby(['molecule_id','Compound ID']).agg(Runs=('seed','nunique'),Mean_error=('absolute_error','mean'),Min_error=('absolute_error','min'),Max_error=('absolute_error','max')).reset_index();
-    if g.Runs.max()>1: st.dataframe(g.nlargest(5,'Mean_error'),hide_index=True); st.dataframe(g.nsmallest(5,'Mean_error'),hide_index=True)
-    else: st.info('Only one checkpoint available for this architecture.')
-    st.caption('Findings describe the selected partition and fixed split; training results are not held-out performance. Shared checkpoint selection remains pending.')
-else:
-    labels=['Original GCN','GCN comparison','GraphSAGE','GAT baseline','GAT 300 epochs','GAT hidden 128','GAT lower LR','GAT dropout 0.1','GAT 500 epochs','GAT sum pooling','GAT max pooling','GAT combined pooling','GAT enhanced atoms','EdgeGAT','GINE','GAT seed 123','GAT seed 2026','GINE seed 123','GINE seed 2026']
-    rm=[1.2395,1.2257,1.1244,.9394,.8799,.9814,.9213,.7986,.7986,.8096,.8721,.7346,.7887,.7719,.7401,.7491,.7275,.7707,.7048]; ma=[.9700,.9477,.8248,.6601,.6168,.7098,.6621,.5891,.5891,.6021,.6322,.5373,.5760,.5741,.5361,.5298,.5230,.5518,.4907]; e=pd.DataFrame({'Experiment':[f'E{i:02}' for i in range(19)],'Description':labels,'Validation RMSE':rm,'Validation MAE':ma})
-    a,b,c,f=st.columns(4); a.metric('Architectures',5); b.metric('Experiments',19); c.metric('Best validation RMSE',min(rm)); f.metric('Best validation MAE',min(ma)); chart(px.line(e,x='Experiment',y=['Validation RMSE','Validation MAE'],markers=True,hover_data=['Description'])); st.write('Combined pooling improved the tested GAT configuration. Extra epochs and enhanced atom features did not improve the corresponding comparisons. GAT is the recommended candidate by mean validation RMSE across three seeds, not the best single run.')
-    with st.expander('Advanced experiment details'):
-        st.dataframe(e,hide_index=True); files=sorted(p for p in (ROOT/'experiments').glob('*_history.csv') if '_e2_' not in p.name)
-        if files:
-            path=st.selectbox('Training history',files,format_func=lambda p:p.stem.replace('_history','')); h=pd.read_csv(path); cols=[c for c in ['train_rmse','val_rmse','train_mae','val_mae'] if c in h];
-            if cols: chart(px.line(h,x='epoch',y=cols))
-            summary=path.with_name(path.name.replace('_history.csv','_summary.csv'))
-            if summary.exists(): st.dataframe(pd.read_csv(summary).T.astype('string').rename(columns={0: 'Value'}))
-    st.caption('Alternative data split comparisons remain outstanding.')
+    st.subheader(
+        "Research Objective"
+    )
+
+    st.markdown(
+        "**RQ1: Where does the model perform well, "
+        "and where does it fail?**"
+    )
+
+    st.write(
+        "This project investigates the predictive "
+        "performance of graph neural networks for "
+        "aqueous molecular solubility. The analysis "
+        "focuses on solubility-dependent errors, "
+        "molecular descriptor associations and "
+        "structural differences between accurate "
+        "and inaccurate predictions."
+    )
+
+    st.divider()
+
+    # Experimental methodology
+
+    st.subheader(
+        "Experimental Methodology"
+    )
+
+    st.markdown(
+        "**ESOL Dataset** → "
+        "**Molecular Graph Construction** → "
+        "**GNN Training** → "
+        "**Validation-Based Model Selection** → "
+        "**Held-out Evaluation** → "
+        "**Visual Error Analysis**"
+    )
+
+    st.write(
+        "The training partition is used to optimize "
+        "model parameters. The validation partition "
+        "is used for architecture comparison, "
+        "hyperparameter selection and checkpoint "
+        "selection based on validation RMSE."
+    )
+
+    st.write(
+        "The testing partition is used to evaluate "
+        "the selected checkpoint and investigate "
+        "prediction error patterns without further "
+        "model optimization."
+    )
+
+    st.divider()
+
+    # Dataset information
+
+    st.subheader(
+        "Molecular Dataset and Partitioning"
+    )
+
+    a, b, c, d = st.columns(4)
+
+    a.metric(
+        "ESOL molecules",
+        len(molecules)
+    )
+
+    b.metric(
+        "Training",
+        int(
+            (
+                molecules["split"] == "Training"
+            ).sum()
+        )
+    )
+
+    c.metric(
+        "Validation",
+        int(
+            (
+                molecules["split"] == "Validation"
+            ).sum()
+        )
+    )
+
+    d.metric(
+        "Testing",
+        int(
+            (
+                molecules["split"] == "Testing"
+            ).sum()
+        )
+    )
+
+    st.caption(
+        "Dataset: ESOL (Delaney) | "
+        "Target: aqueous solubility (log10 mol/L)"
+    )
+
+    st.divider()
+
+    # Performance across all partitions
+
+    st.subheader(
+        "Predictive Performance"
+    )
+
+    performance = split_metrics[
+        [
+            "split",
+            "molecules",
+            "rmse",
+            "mae",
+            "r2"
+        ]
+    ].copy()
+
+    performance.columns = [
+        "Partition",
+        "Molecules",
+        "RMSE",
+        "MAE",
+        "R²"
+    ]
+
+    if (
+        len(performance) == 3
+        and performance["Partition"].nunique() == 3
+    ):
+
+        st.dataframe(
+            performance.round(4),
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "RMSE":
+                    st.column_config.NumberColumn(
+                        format="%.4f"
+                    ),
+                "MAE":
+                    st.column_config.NumberColumn(
+                        format="%.4f"
+                    ),
+                "R²":
+                    st.column_config.NumberColumn(
+                        format="%.4f"
+                    )
+            }
+        )
+
+    else:
+
+        st.warning(
+            "Performance metrics are incomplete "
+            "or contain duplicate partitions."
+        )
+
+    st.caption(
+        "RMSE and MAE are expressed in logS units. "
+        "Lower RMSE and MAE indicate better "
+        "predictive performance."
+    )
+
+    st.divider()
+
+    # Final held-out performance
+
+    st.subheader(
+        "Held-out Predictive Performance"
+    )
+
+    display_metrics()
+
+    st.caption(
+        "The following dashboard sections investigate "
+        "prediction errors on the testing partition "
+        "of the selected checkpoint."
+    )
+
+    st.divider()
+
+    # Experimental configuration
+
+    with st.expander(
+        "GNN Architecture and Experimental Configuration"
+    ):
+
+        configuration = pd.DataFrame({
+            "Parameter": list(
+                MODEL_SETTINGS.keys()
+            ),
+            "Value": list(
+                MODEL_SETTINGS.values()
+            )
+        })
+
+        st.dataframe(
+            configuration,
+            hide_index=True,
+            width="stretch"
+        )
+
+    # Limitations
+
+    with st.expander(
+        "Experimental Limitations"
+    ):
+
+        st.write(
+            "The current analysis uses a provisional "
+            "GAT checkpoint evaluated on the original "
+            "random dataset split."
+        )
+
+        st.write(
+            "The original random split has already "
+            "been evaluated. Further model selection "
+            "must not be based on its test results."
+        )
+
+        st.write(
+            "Scaffold-based evaluation remains pending. "
+            "This experiment will investigate "
+            "generalization to molecular structures "
+            "with unseen scaffolds."
+        )
+
+        st.write(
+            "The final experimental configuration "
+            "will be updated once the shared model, "
+            "training parameters and evaluation split "
+            "are confirmed."
+        )
+
+
+# ==================================================
+# 9. Prediction Analysis
+# ==================================================
+
+elif page == "Prediction Analysis":
+
+    st.title(
+        "Prediction Analysis"
+    )
+
+    st.caption(
+        "Prediction accuracy and "
+        "solubility-dependent error patterns"
+    )
+
+    threshold = st.slider(
+        "Absolute error threshold (logS)",
+        min_value=0.1,
+        max_value=3.0,
+        value=1.0,
+        step=0.1
+    )
+
+    plot_data = data.copy()
+
+    plot_data["Error group"] = (
+        plot_data["absolute_error"].apply(
+            lambda error: (
+                "Within threshold"
+                if error <= threshold
+                else "Above threshold"
+            )
+        )
+    )
+
+    within = (
+        plot_data["absolute_error"] <= threshold
+    ).sum()
+
+    a, b = st.columns(2)
+
+    a.metric(
+        "Within selected threshold",
+        f"{100 * within / len(data):.1f}%"
+    )
+
+    b.metric(
+        "Above selected threshold",
+        len(data) - within
+    )
+
+    # Graph 1: Prediction scatter
+
+    st.subheader(
+        "Predicted vs. Measured Solubility"
+    )
+
+    fig = px.scatter(
+        plot_data,
+        x="actual_logS",
+        y="predicted_logS",
+        color="Error group",
+        color_discrete_map={
+            "Within threshold": TEAL,
+            "Above threshold": RED
+        },
+        hover_name="Compound ID",
+        hover_data=[
+            "molecule_id",
+            "absolute_error"
+        ],
+        custom_data=[
+            "molecule_id"
+        ],
+        labels={
+            "actual_logS": "Measured logS",
+            "predicted_logS": "Predicted logS"
+        }
+    )
+
+    low = min(
+        data["actual_logS"].min(),
+        data["predicted_logS"].min()
+    )
+
+    high = max(
+        data["actual_logS"].max(),
+        data["predicted_logS"].max()
+    )
+
+    fig.add_shape(
+        type="line",
+        x0=low,
+        y0=low,
+        x1=high,
+        y1=high,
+        line=dict(
+            color="gray",
+            dash="dash"
+        )
+    )
+
+    fig.update_traces(
+        marker=dict(
+            size=9,
+            opacity=0.8
+        )
+    )
+
+    fig.update_xaxes(
+        range=[
+            low - 0.3,
+            high + 0.3
+        ]
+    )
+
+    fig.update_yaxes(
+        range=[
+            low - 0.3,
+            high + 0.3
+        ],
+        scaleanchor="x",
+        scaleratio=1
+    )
+
+    event = display_chart(
+        fig,
+        key="prediction_scatter",
+        on_select="rerun",
+        selection_mode="points"
+    )
+
+    inspect_selected_point(event)
+
+    st.divider()
+
+    # Graph 2: Error by solubility range
+
+    st.subheader(
+        "Errors Across Solubility Ranges"
+    )
+
+    metric = st.radio(
+        "Error measure",
+        [
+            "Mean absolute error",
+            "Mean signed error"
+        ],
+        horizontal=True
+    )
+
+    column = (
+        "MAE"
+        if metric == "Mean absolute error"
+        else "Bias"
+    )
+
+    fig = solubility_chart(
+        ranges,
+        column
+    )
+
+    display_chart(fig)
+
+    st.caption(
+        "Positive signed errors indicate "
+        "overprediction; negative signed errors "
+        "indicate underprediction. "
+        "n denotes the number of molecules "
+        "within each solubility interval."
+    )
+
+    with st.expander(
+        "Explore Molecules Above Error Threshold"
+    ):
+
+        failures = data[
+            data["absolute_error"] > threshold
+        ].sort_values(
+            "absolute_error",
+            ascending=False
+        )
+
+        prediction_table(failures)
+
+        inspect_molecule(
+            failures,
+            "prediction_failures"
+        )
+
+
+# ==================================================
+# 10. Molecular Property Analysis
+# ==================================================
+
+elif page == "Molecular Property Analysis":
+
+    st.title(
+        "Molecular Property Analysis"
+    )
+
+    st.caption(
+        "Associations between molecular "
+        "descriptors and prediction errors"
+    )
+
+    selected_property = st.selectbox(
+        "Molecular characteristic",
+        PROPERTIES,
+        index=0
+    )
+
+    pearson, spearman = calculate_correlations(
+        data[selected_property],
+        data["absolute_error"]
+    )
+
+    a, b = st.columns(2)
+
+    a.metric(
+        "Pearson correlation",
+        f"{pearson:.3f}"
+    )
+
+    b.metric(
+        "Spearman correlation",
+        f"{spearman:.3f}"
+    )
+
+    # Graph 3: Property scatter
+
+    st.subheader(
+        f"{selected_property} vs. Prediction Error"
+    )
+
+    fig = px.scatter(
+        data,
+        x=selected_property,
+        y="absolute_error",
+        hover_name="Compound ID",
+        hover_data=[
+            "molecule_id",
+            "actual_logS",
+            "predicted_logS"
+        ],
+        custom_data=[
+            "molecule_id"
+        ],
+        color_discrete_sequence=[
+            TEAL
+        ],
+        labels={
+            "absolute_error": "Absolute error (logS)"
+        }
+    )
+
+    fig.update_traces(
+        marker=dict(
+            size=9,
+            opacity=0.75
+        )
+    )
+
+    event = display_chart(
+        fig,
+        key="property_scatter",
+        on_select="rerun",
+        selection_mode="points"
+    )
+
+    inspect_selected_point(event)
+
+    st.divider()
+
+    # Graph 4: Descriptor correlations
+
+    st.subheader(
+        "Molecular Descriptor Correlations"
+    )
+
+    if not correlations.empty:
+
+        ranking = correlations.sort_values(
+            "Strength",
+            ascending=True
+        )
+
+        fig = px.bar(
+            ranking,
+            x="Spearman",
+            y="Property",
+            orientation="h",
+            color_discrete_sequence=[
+                TEAL
+            ],
+            hover_data=[
+                "Pearson"
+            ],
+            labels={
+                "Spearman": "Spearman correlation"
+            }
+        )
+
+        fig.add_vline(
+            x=0,
+            line_dash="dash"
+        )
+
+        fig.update_xaxes(
+            range=[-1, 1]
+        )
+
+        display_chart(
+            fig,
+            height=480
+        )
+
+        st.caption(
+            "Descriptors are ranked by the magnitude "
+            "of their Spearman correlation with "
+            "absolute prediction error. "
+            "Correlation does not establish causation."
+        )
+
+        with st.expander(
+            "Correlation Statistics"
+        ):
+
+            st.dataframe(
+                correlations[
+                    [
+                        "Property",
+                        "Pearson",
+                        "Spearman"
+                    ]
+                ].round(4),
+                hide_index=True,
+                width="stretch"
+            )
+
+    else:
+
+        st.info(
+            "No valid descriptor correlations "
+            "are available."
+        )
+
+
+# ==================================================
+# 11. Molecular Explorer
+# ==================================================
+
+elif page == "Molecular Explorer":
+
+    st.title(
+        "Molecular Explorer"
+    )
+
+    st.caption(
+        "Individual molecular predictions, "
+        "structural comparisons and error rankings"
+    )
+
+    # Molecular rankings
+
+    st.subheader(
+        "Molecular Rankings"
+    )
+
+    ranking_options = {
+        "Most accurately predicted": (
+            "absolute_error",
+            True
+        ),
+        "Least accurately predicted": (
+            "absolute_error",
+            False
+        ),
+        "Highest measured solubility": (
+            "actual_logS",
+            False
+        ),
+        "Lowest measured solubility": (
+            "actual_logS",
+            True
+        ),
+        "Highest predicted solubility": (
+            "predicted_logS",
+            False
+        ),
+        "Lowest predicted solubility": (
+            "predicted_logS",
+            True
+        )
+    }
+
+    criterion = st.selectbox(
+        "Ranking criterion",
+        list(ranking_options.keys())
+    )
+
+    count = st.selectbox(
+        "Number of molecules",
+        [5, 10, 20],
+        index=0
+    )
+
+    sort_column, ascending = (
+        ranking_options[criterion]
+    )
+
+    ranked = data.sort_values(
+        sort_column,
+        ascending=ascending
+    ).head(count)
+
+    prediction_table(ranked)
+
+    if "solubility" in criterion:
+
+        st.caption(
+            "Measured solubility, predicted solubility "
+            "and prediction accuracy are distinct "
+            "quantities. A highly soluble molecule "
+            "does not necessarily have a small "
+            "prediction error."
+        )
+
+    with st.expander(
+        "Inspect Ranked Molecules"
+    ):
+
+        inspect_molecule(
+            ranked,
+            "ranked_molecule"
+        )
+
+    st.divider()
+
+    # Individual molecule comparison
+
+    st.subheader(
+        "Comparative Molecular Investigation"
+    )
+
+    comparison_mode = st.radio(
+        "Comparison criterion",
+        [
+            "Accurate vs. inaccurate prediction",
+            "High vs. low measured solubility",
+            "Custom molecule comparison"
+        ]
+    )
+
+    if comparison_mode == (
+        "Accurate vs. inaccurate prediction"
+    ):
+
+        left_data = data.sort_values(
+            "absolute_error",
+            ascending=True
+        )
+
+        right_data = data.sort_values(
+            "absolute_error",
+            ascending=False
+        )
+
+        left_title = "Lower prediction error"
+        right_title = "Higher prediction error"
+
+    elif comparison_mode == (
+        "High vs. low measured solubility"
+    ):
+
+        left_data = data.sort_values(
+            "actual_logS",
+            ascending=False
+        )
+
+        right_data = data.sort_values(
+            "actual_logS",
+            ascending=True
+        )
+
+        left_title = "Higher measured solubility"
+        right_title = "Lower measured solubility"
+
+    else:
+
+        left_data = data.sort_values(
+            "Compound ID"
+        )
+
+        right_data = data.sort_values(
+            "Compound ID",
+            ascending=False
+        )
+
+        left_title = "Molecule A"
+        right_title = "Molecule B"
+
+    left, right = st.columns(2)
+
+    with left:
+
+        st.markdown(
+            f"#### {left_title}"
+        )
+
+        row_a = inspect_molecule(
+            left_data,
+            f"comparison_a_{comparison_mode}"
+        )
+
+    with right:
+
+        st.markdown(
+            f"#### {right_title}"
+        )
+
+        row_b = inspect_molecule(
+            right_data,
+            f"comparison_b_{comparison_mode}"
+        )
+
+    if (
+        row_a is not None
+        and row_b is not None
+    ):
+
+        if (
+            row_a["molecule_id"]
+            == row_b["molecule_id"]
+        ):
+
+            st.info(
+                "Select two different molecules "
+                "for a comparative investigation."
+            )
+
+        else:
+
+            # Graph 5: Measured and predicted comparison
+
+            st.subheader(
+                "Measured and Predicted Solubility"
+            )
+
+            fig = molecule_comparison_chart(
+                [
+                    row_a,
+                    row_b
+                ]
+            )
+
+            display_chart(
+                fig,
+                height=350
+            )
+
+            st.subheader(
+                "Molecular Descriptor Comparison"
+            )
+
+            comparison = pd.DataFrame({
+                "Molecular descriptor": PROPERTIES,
+                (
+                    f"{row_a['Compound ID']} "
+                    f"({int(row_a['molecule_id'])})"
+                ): [
+                    row_a[p]
+                    for p in PROPERTIES
+                ],
+                (
+                    f"{row_b['Compound ID']} "
+                    f"({int(row_b['molecule_id'])})"
+                ): [
+                    row_b[p]
+                    for p in PROPERTIES
+                ]
+            })
+
+            st.dataframe(
+                comparison.round(4),
+                hide_index=True,
+                width="stretch"
+            )
+
+            difference = abs(
+                row_a["absolute_error"]
+                - row_b["absolute_error"]
+            )
+
+            st.caption(
+                f"Difference in absolute prediction "
+                f"error: {difference:.4f} logS units."
+            )
+
+    st.divider()
+
+    with st.expander(
+        "Search All Test Molecules"
+    ):
+
+        search = st.text_input(
+            "Molecule name or ID"
+        )
+
+        results = data.copy()
+
+        if search:
+
+            results = results[
+                results["Compound ID"]
+                .astype(str)
+                .str.contains(
+                    search,
+                    case=False,
+                    regex=False
+                )
+                |
+                results["molecule_id"]
+                .astype(str)
+                .str.contains(
+                    search,
+                    regex=False
+                )
+            ]
+
+        prediction_table(results)
+
+        inspect_molecule(
+            results,
+            "molecule_search"
+        )
+
+
+# ==================================================
+# 12. RQ1 Key Findings
+# ==================================================
+
+elif page == "RQ1 Key Findings":
+
+    st.title(
+        "RQ1 — Key Findings"
+    )
+
+    st.markdown(
+        "**Where does the model perform well, "
+        "and where does it fail?**"
+    )
+
+    st.caption(
+        f"Model: {MODEL} | "
+        f"Seed: {SEED} | "
+        f"Evaluation: {SPLIT_METHOD}"
+    )
+
+    # Finding 1: Overall predictive performance
+
+    st.subheader(
+        "1. Overall Predictive Performance"
+    )
+
+    display_metrics()
+
+    within_one = (
+        data["absolute_error"] <= 1.0
+    ).sum()
+
+    within_half = (
+        data["absolute_error"] <= 0.5
+    ).sum()
+
+    a, b = st.columns(2)
+
+    a.metric(
+        "Absolute error ≤ 0.5 logS",
+        f"{100 * within_half / len(data):.1f}%"
+    )
+
+    b.metric(
+        "Absolute error ≤ 1.0 logS",
+        f"{100 * within_one / len(data):.1f}%"
+    )
+
+    st.write(
+        f"{within_one} out of {len(data)} "
+        "test molecules have an absolute "
+        "prediction error of at most one "
+        "logS unit."
+    )
+
+    st.caption(
+        "An error of one logS unit corresponds "
+        "to a tenfold difference in solubility "
+        "on the original concentration scale. "
+        "These thresholds are exploratory."
+    )
+
+    st.divider()
+
+    # Finding 2: Solubility-dependent errors
+
+    st.subheader(
+        "2. Solubility-Dependent Performance"
+    )
+
+    best_range = ranges.loc[
+        ranges["MAE"].idxmin()
+    ]
+
+    worst_range = ranges.loc[
+        ranges["MAE"].idxmax()
+    ]
+
+    summary = ranges.copy()
+
+    summary["Performance"] = "Other ranges"
+
+    if len(summary) > 1:
+
+        summary.loc[
+            summary["Solubility range"]
+            == best_range["Solubility range"],
+            "Performance"
+        ] = "Lowest MAE"
+
+        summary.loc[
+            summary["Solubility range"]
+            == worst_range["Solubility range"],
+            "Performance"
+        ] = "Highest MAE"
+
+    # Graph 6: Summary of solubility-dependent errors
+
+    fig = px.bar(
+        summary,
+        x="Solubility range",
+        y="MAE",
+        color="Performance",
+        text="Molecules",
+        hover_data=[
+            "Molecules",
+            "RMSE",
+            "Bias"
+        ],
+        color_discrete_map={
+            "Lowest MAE": TEAL,
+            "Highest MAE": RED,
+            "Other ranges": GRAY
+        },
+        labels={
+            "MAE": "Mean absolute error (logS)"
+        }
+    )
+
+    fig.update_traces(
+        texttemplate="n=%{text}",
+        textposition="outside",
+        cliponaxis=False
+    )
+
+    fig.update_xaxes(
+        categoryorder="array",
+        categoryarray=RANGE_ORDER
+    )
+
+    display_chart(
+        fig,
+        height=340
+    )
+
+    st.markdown(
+        "**Interpretation**"
+    )
+
+    st.write(
+        f"The lowest mean absolute error "
+        f"({best_range['MAE']:.3f}) occurs "
+        f"in the solubility range "
+        f"{best_range['Solubility range']}, "
+        f"containing "
+        f"{int(best_range['Molecules'])} molecules."
+    )
+
+    st.write(
+        f"The highest mean absolute error "
+        f"({worst_range['MAE']:.3f}) occurs "
+        f"in the range "
+        f"{worst_range['Solubility range']}, "
+        f"containing "
+        f"{int(worst_range['Molecules'])} molecules."
+    )
+
+    if worst_range["Molecules"] < 10:
+
+        st.caption(
+            "The highest-error interval contains "
+            "fewer than ten molecules. Its mean "
+            "error may be sensitive to individual "
+            "predictions and should be interpreted "
+            "with caution."
+        )
+
+    else:
+
+        st.caption(
+            "Differences between solubility ranges "
+            "should be interpreted in relation to "
+            "their sample sizes."
+        )
+
+    with st.expander(
+        "Prediction Bias Across Solubility Ranges"
+    ):
+
+        st.metric(
+            "Overall mean signed error",
+            f"{mean_bias:+.4f}"
+        )
+
+        for _, row in ranges.iterrows():
+
+            bias = row["Bias"]
+
+            direction = (
+                "Overprediction"
+                if bias > 0
+                else "Underprediction"
+                if bias < 0
+                else "No mean bias"
+            )
+
+            st.write(
+                f"**{row['Solubility range']}:** "
+                f"{direction}, "
+                f"mean signed error = {bias:+.3f}, "
+                f"n = {int(row['Molecules'])}."
+            )
+
+        low_solubility = data[
+            data["actual_logS"] <= -4
+        ]
+
+        high_solubility = data[
+            data["actual_logS"] > 0
+        ]
+
+        if (
+            not low_solubility.empty
+            and not high_solubility.empty
+            and low_solubility["error"].mean() > 0
+            and high_solubility["error"].mean() < 0
+        ):
+
+            st.write(
+                "The model tends to overpredict "
+                "poorly soluble molecules and "
+                "underpredict highly soluble molecules. "
+                "This pattern is consistent with "
+                "predictions being compressed toward "
+                "the middle of the solubility range."
+            )
+
+        st.caption(
+            "Positive and negative errors can "
+            "cancel when averaged across the dataset."
+        )
+
+    st.divider()
+
+    # Finding 3: Molecular characteristics
+
+    st.subheader(
+        "3. Molecular Characteristics and Error"
+    )
+
+    if not correlations.empty:
+
+        summary_correlations = correlations.copy()
+
+        # Avoid duplicate atom-count descriptors
+        # in the compact RQ1 summary.
+
+        if (
+            data["Number of Atoms"]
+            .eq(data["Heavy Atom Count"])
+            .all()
+        ):
+
+            summary_correlations = (
+                summary_correlations[
+                    summary_correlations["Property"]
+                    != "Heavy Atom Count"
+                ]
+            )
+
+        strongest = summary_correlations.head(5)
+
+        ranking = strongest.sort_values(
+            "Strength",
+            ascending=True
+        )
+
+        # Graph 7: Strongest descriptor associations
+
+        fig = px.bar(
+            ranking,
+            x="Spearman",
+            y="Property",
+            orientation="h",
+            color_discrete_sequence=[
+                TEAL
+            ],
+            hover_data=[
+                "Pearson"
+            ],
+            labels={
+                "Spearman": "Spearman correlation"
+            }
+        )
+
+        fig.add_vline(
+            x=0,
+            line_dash="dash"
+        )
+
+        fig.update_xaxes(
+            range=[-1, 1]
+        )
+
+        display_chart(
+            fig,
+            height=320
+        )
+
+        strongest_property = strongest.iloc[0]
+
+        direction = (
+            "positive"
+            if strongest_property["Spearman"] > 0
+            else "negative"
+        )
+
+        st.markdown(
+            "**Interpretation**"
+        )
+
+        st.write(
+            f"The strongest displayed descriptor "
+            f"association is observed for "
+            f"{strongest_property['Property']}, "
+            f"with a {direction} Spearman "
+            f"correlation of "
+            f"{strongest_property['Spearman']:.3f} "
+            f"with absolute prediction error."
+        )
+
+        size_properties = [
+            "Molecular Weight",
+            "Number of Atoms",
+            "Number of Bonds"
+        ]
+
+        size_results = correlations[
+            correlations["Property"].isin(
+                size_properties
+            )
+        ]
+
+        if (
+            len(size_results)
+            == len(size_properties)
+            and (
+                size_results["Spearman"] > 0
+            ).all()
+        ):
+
+            st.write(
+                "Molecular weight, atom count and "
+                "bond count show positive associations "
+                "with prediction error in the current "
+                "evaluation."
+            )
+
+            if (
+                size_results["Spearman"] >= 0.3
+            ).all():
+
+                st.write(
+                    "The observed associations suggest "
+                    "that larger molecules tend to have "
+                    "higher prediction errors, although "
+                    "this does not apply to every molecule."
+                )
+
+        st.caption(
+            "These associations do not demonstrate "
+            "that molecular size causes prediction "
+            "errors. Related descriptors may also "
+            "contain overlapping information."
+        )
+
+    else:
+
+        st.info(
+            "No valid descriptor correlations "
+            "are available."
+        )
+
+    st.divider()
+
+    # Finding 4: Molecular prediction examples
+
+    st.subheader(
+        "4. Accurate and Inaccurate Predictions"
+    )
+
+    best_five = data.nsmallest(
+        5,
+        "absolute_error"
+    )
+
+    worst_five = data.nlargest(
+        5,
+        "absolute_error"
+    )
+
+    st.markdown(
+        "#### Five Most Accurate Predictions"
+    )
+
+    prediction_table(best_five)
+
+    st.markdown(
+        "#### Five Least Accurate Predictions"
+    )
+
+    prediction_table(worst_five)
+
+    best = best_five.iloc[0]
+    worst = worst_five.iloc[0]
+
+    st.markdown(
+        "#### Representative Molecular Examples"
+    )
+
+    left, right = st.columns(2)
+
+    with left:
+
+        st.caption(
+            "Most accurate prediction"
+        )
+
+        display_molecule(best)
+
+    with right:
+
+        st.caption(
+            "Largest prediction error"
+        )
+
+        display_molecule(worst)
+
+    st.markdown(
+        "**Interpretation**"
+    )
+
+    st.write(
+        f"{best['Compound ID']} has a measured "
+        f"solubility of {best['actual_logS']:.4f} "
+        f"and a predicted solubility of "
+        f"{best['predicted_logS']:.4f}, "
+        f"resulting in an absolute error of "
+        f"{best['absolute_error']:.4f}."
+    )
+
+    st.write(
+        f"In contrast, {worst['Compound ID']} "
+        f"has a measured solubility of "
+        f"{worst['actual_logS']:.4f} "
+        f"and a predicted solubility of "
+        f"{worst['predicted_logS']:.4f}, "
+        f"resulting in an absolute error of "
+        f"{worst['absolute_error']:.4f}."
+    )
+
+    st.markdown(
+        "**Relationship to Overall Error Patterns**"
+    )
+
+    st.write(
+        f"{best['Compound ID']} contains "
+        f"{int(best['Number of Atoms'])} atoms "
+        f"and {int(best['Number of Bonds'])} bonds, "
+        f"whereas {worst['Compound ID']} contains "
+        f"{int(worst['Number of Atoms'])} atoms "
+        f"and {int(worst['Number of Bonds'])} bonds."
+    )
+
+    if (
+        worst["Number of Atoms"]
+        > best["Number of Atoms"]
+        and worst["Number of Bonds"]
+        > best["Number of Bonds"]
+    ):
+
+        st.write(
+            "The higher-error example is structurally "
+            "larger than the lower-error example. "
+            "This is consistent with the observed "
+            "positive associations between molecular "
+            "size and prediction error."
+        )
+
+    st.caption(
+        "Two individual examples cannot establish "
+        "a general causal relationship. Explanation "
+        "methods are required to investigate which "
+        "input features influence model predictions."
+    )
+
+    st.write(
+        "The Molecular Explorer supports further "
+        "investigation of these examples through "
+        "structural comparisons, molecular descriptor "
+        "comparisons and measured-versus-predicted "
+        "solubility visualization."
+    )
+
+    st.divider()
+
+    # Finding 5: Limitations
+
+    st.subheader(
+        "5. Experimental Limitations"
+    )
+
+    st.write(
+        "The reported observations describe a "
+        "single reference checkpoint evaluated "
+        "on the original random dataset split."
+    )
+
+    st.write(
+        "Prediction error patterns and molecular "
+        "descriptor correlations are descriptive "
+        "and should not be interpreted as causal "
+        "explanations of model behavior."
+    )
+
+    st.write(
+        "Scaffold-based evaluation will investigate "
+        "generalization to molecular structures "
+        "with unseen scaffolds."
+    )
+
+    st.write(
+        "All performance metrics, rankings and "
+        "empirical findings will be recalculated "
+        "after the shared experimental configuration "
+        "has been finalized."
+    )

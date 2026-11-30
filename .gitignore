@@ -1,4 +1,4 @@
-# Python virtual environment
+# Python virtual environments
 .venv/
 venv/
 
@@ -21,7 +21,7 @@ __pycache__/
 .env.*
 
 # Model checkpoints
-checkpoints/*.pt
+checkpoints/**/*.pt
 
 # Generated graph datasets
 data/*.pt
@@ -29,18 +29,16 @@ data/*.pt
 # Temporary files
 *.log
 
-.venv/
-__pycache__/
-*.pyc
-.DS_Store
-.env
-.env.*
-.streamlit/secrets.toml
-
-checkpoints/*.pt
-data/*.pt
-
+# University project materials
 Project related files/
+
 # Local dashboard backups
 dashboard/app_baseline.py
 dashboard/app_v1_backup.py
+dashboard/app_v2_backup.py
+dashboard/app_before_simplification.py
+
+# Provisional dashboard version
+dashboard/app_v3.py
+# Local dashboard backup
+dashboard/app_before_v3_deployment.py

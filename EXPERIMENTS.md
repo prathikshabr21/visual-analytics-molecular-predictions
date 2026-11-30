@@ -126,7 +126,7 @@ A workaround using RDKit's alternative scaffold extraction implementation was re
 
 The workaround passed full-dataset extraction and partition integrity checks. Its equivalence to the standard implementation has not been independently verified.
 
-Alternative split training and dashboard integration are planned for the next development milestone.
+Alternative random and scaffold split training and evaluation have been completed. These results are documented separately from the RQ1 dashboard. The dashboard retains the original reference model until the shared configuration is confirmed.
 
 ## 5. Model Architectures
 
@@ -489,8 +489,8 @@ Some earlier checkpoint filenames follow previous naming conventions. The existi
 
 ### Planned
 
-- [ ] Alternative split model training
-- [ ] Comparison of random and scaffold split performance
+- [x] Alternative split model training
+- [x] Comparison of random and scaffold split performance
 - [ ] Dashboard integration of split comparisons
 - [ ] Final shared model and checkpoint selection
 - [ ] Explanation method evaluation — RQ2
@@ -525,3 +525,370 @@ Some earlier checkpoint filenames follow previous naming conventions. The existi
 University Visual Analytics Project — Understanding Molecular Predictions
 
 Current milestone: RQ1 and model performance investigation.
+
+
+
+---
+
+## Additional Dataset Split Experiments
+
+### Objective
+
+Investigate the sensitivity of molecular solubility prediction
+performance to different dataset partitioning strategies while
+keeping the GAT architecture and training configuration fixed.
+
+### Experimental Configuration
+
+- Architecture: Two-layer GAT
+- Atomic input features: 6
+- Hidden dimension: 64
+- Attention heads in first layer: 4
+- Pooling: Combined mean, sum and max
+- Optimizer: Adam
+- Loss function: Mean Squared Error
+- Learning rate: 0.001
+- Dropout: 0.1
+- Batch size: 32
+- Maximum epochs: 300
+- Early stopping patience: 40
+- Training seed: 42
+- Dataset partition sizes: 902 / 113 / 113
+- Checkpoint selection: Minimum validation RMSE
+
+### Dataset Split Comparison
+
+| Experiment | Split | Train RMSE | Val RMSE | Val MAE | Test RMSE | Test MAE | Test R2 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| E11 | Random 42 | 0.6523 | 0.7346 | 0.5373 | 0.7792 | 0.5319 | 0.8574 |
+| S01 | Random 123 | 0.5739 | 0.7213 | 0.5075 | 0.7669 | 0.5492 | 0.8814 |
+| S02 | Scaffold 42 | 0.5942 | 0.9004 | 0.7104 | 1.1297 | 0.8290 | 0.6401 |
+
+### Generalization Analysis
+
+| Split | Validation Gap | Test Gap | Within 1 logS Unit (Test) |
+|---|---:|---:|---:|
+| Random 42 | 0.0823 | 0.1269 | 84.07% |
+| Random 123 | 0.1474 | 0.1929 | 84.96% |
+| Scaffold 42 | 0.3062 | 0.5356 | 70.80% |
+
+The generalization gap is calculated as evaluation RMSE
+minus training RMSE.
+
+### Findings
+
+The alternative random split produced broadly comparable
+performance to the original random split.
+
+The scaffold split resulted in substantially higher validation
+and testing errors. Compared with the original random split,
+test RMSE increased by approximately 44.98% and test MAE
+increased by approximately 55.86%.
+
+These results indicate that model performance is sensitive
+to dataset partitioning and that scaffold-separated evaluation
+represents a more challenging prediction setting in this
+experiment.
+
+### Limitations
+
+- Different splits contain different evaluation molecules.
+- Only one scaffold partition was investigated.
+- All experiments used the same training seed.
+- Differences in target distributions may influence results.
+- The scaffold extraction used a private RDKit implementation
+  with explicit kekulization because the public implementation
+  failed in the local environment.
+- Equivalence to the public scaffold extraction implementation
+  has not been independently established.
+- Acyclic molecules were assigned to one empty-scaffold group.
+- The comparison does not constitute independent external
+  validation.
+
+---
+
+## E19: Message-Passing Depth Investigation
+
+### Research Motivation
+
+Earlier prediction error analysis identified positive
+associations between molecular size and absolute prediction
+error.
+
+A four-layer GAT was investigated to determine whether
+increasing message-passing depth could improve molecular
+solubility prediction and reduce errors for larger molecules.
+
+### Architecture
+
+The four-layer GAT extends the original two-layer architecture
+with two additional graph attention layers.
+
+    Molecular graph
+          |
+    6 atomic input features
+          |
+    GAT Layer 1
+    4 attention heads x 16 features
+          |
+    ReLU
+          |
+    GAT Layer 2
+    64 output features
+          |
+    ReLU
+          |
+    GAT Layer 3
+    64 output features
+          |
+    ReLU
+          |
+    GAT Layer 4
+    64 output features
+          |
+    ReLU
+          |
+    Combined Mean + Sum + Max Pooling
+    192 graph-level features
+          |
+    Dropout (0.1)
+          |
+    Linear Regression (192 -> 1)
+          |
+    Predicted logS
+
+### Controlled Experimental Configuration
+
+| Parameter | E11 | E19 |
+|---|---|---|
+| Architecture | GAT | Deep GAT |
+| Message-passing layers | 2 | 4 |
+| Atomic features | 6 | 6 |
+| Hidden dimension | 64 | 64 |
+| First-layer attention heads | 4 | 4 |
+| Subsequent-layer attention heads | 1 | 1 |
+| Pooling | Combined | Combined |
+| Dropout | 0.1 | 0.1 |
+| Learning rate | 0.001 | 0.001 |
+| Optimizer | Adam | Adam |
+| Loss function | MSE | MSE |
+| Batch size | 32 | 32 |
+| Maximum epochs | 300 | 300 |
+| Patience | 40 | 40 |
+| Training seed | 42 | 42 |
+| Dataset split | Random 42 | Random 42 |
+| Trainable parameters | 5057 | 13633 |
+
+### Training and Validation Results
+
+| Metric | Two-layer GAT | Four-layer GAT |
+|---|---:|---:|
+| Best epoch | 170 | 173 |
+| Training RMSE | 0.6523 | 0.5269 |
+| Training MAE | 0.4836 | 0.3878 |
+| Training R2 | 0.9012 | 0.9355 |
+| Validation RMSE | 0.7346 | 0.6581 |
+| Validation MAE | 0.5373 | 0.4547 |
+| Validation R2 | 0.8953 | 0.9160 |
+| Validation generalization gap | 0.0823 | 0.1312 |
+
+E19 completed 213 epochs and selected the checkpoint from
+epoch 173 based on minimum validation RMSE.
+
+### Performance Improvement
+
+Relative to the optimized two-layer GAT:
+
+- Validation RMSE decreased by 10.41%.
+- Validation MAE decreased by 15.38%.
+- Validation R2 increased from 0.8953 to 0.9160.
+
+Relative to the original GCN baseline:
+
+- Validation RMSE decreased by approximately 46.91%.
+- Validation MAE decreased by approximately 53.12%.
+
+The four-layer GAT achieved the lowest observed validation
+RMSE and MAE among the preliminary experiments conducted
+on the original dataset partition.
+
+---
+
+## Paired Molecular-Size Analysis
+
+### Objective
+
+Investigate whether the additional message-passing layers
+particularly improve predictions for larger molecules.
+
+Both architectures were compared using the same 113
+validation molecules. Molecule identifiers and measured
+solubility values were verified before comparison.
+
+No retraining or additional test evaluation was performed.
+
+### Overall Prediction Error Comparison
+
+| Metric | Two-layer GAT | Four-layer GAT |
+|---|---:|---:|
+| RMSE | 0.7346 | 0.6581 |
+| MAE | 0.5373 | 0.4547 |
+| Median absolute error | 0.4269 | 0.3029 |
+| Within 0.5 logS units | 60.18% | 63.72% |
+| Within 1 logS unit | 89.38% | 92.04% |
+
+### Individual Prediction Improvements
+
+| Prediction status | Molecules | Percentage |
+|---|---:|---:|
+| Improved | 68 | 60.18% |
+| Deteriorated | 45 | 39.82% |
+| Unchanged | 0 | 0.00% |
+
+### Performance by Molecular Size
+
+Molecules were grouped using the number of graph atoms.
+
+| Size group | Count | GAT2 RMSE | GAT4 RMSE | GAT2 MAE | GAT4 MAE |
+|---|---:|---:|---:|---:|---:|
+| Small (1-10 atoms) | 47 | 0.5573 | 0.4770 | 0.4272 | 0.3234 |
+| Medium (11-20 atoms) | 49 | 0.7674 | 0.6405 | 0.5775 | 0.5098 |
+| Large (21+ atoms) | 17 | 1.0153 | 1.0333 | 0.7258 | 0.6586 |
+
+### Relative Error Reduction
+
+| Size group | RMSE reduction | MAE reduction |
+|---|---:|---:|
+| Small | 14.41% | 24.29% |
+| Medium | 16.55% | 11.72% |
+| Large | -1.78% | 9.25% |
+
+### Molecular Property Correlations
+
+Spearman rank correlations between molecular properties
+and absolute prediction error:
+
+| Property | Two-layer GAT | Four-layer GAT |
+|---|---:|---:|
+| Number of atoms | 0.2130 | 0.3342 |
+| Number of bonds | 0.2033 | 0.3486 |
+| Molecular weight | 0.2449 | 0.3073 |
+
+### Individual Molecular Examples
+
+| Molecule ID | Graph atoms | GAT2 absolute error | GAT4 absolute error |
+|---|---:|---:|---:|
+| 1064 | 16 | 2.8574 | 1.7398 |
+| 1117 | 22 | 0.9220 | 0.0937 |
+| 490 | 4 | 0.9373 | 0.2004 |
+| 1094 | 19 | 0.4342 | 1.4001 |
+| 916 | 9 | 0.1324 | 0.8035 |
+
+### Interpretation
+
+Increasing the GAT architecture from two to four
+message-passing layers improved overall validation
+performance.
+
+The improvements were more pronounced for small and
+medium-sized molecules. Large molecules exhibited a
+reduction in MAE but a slight increase in RMSE.
+
+The correlations between molecular size descriptors and
+absolute prediction error also increased in the deeper
+architecture.
+
+Therefore, the hypothesis that additional message-passing
+layers would particularly improve predictions for larger
+molecules was not supported by this experiment.
+
+### Limitations
+
+- Only one training seed was investigated for the
+  four-layer architecture.
+- The parameter count increased from 5057 to 13633.
+- Increased depth cannot be isolated from increased
+  model capacity.
+- Molecular size thresholds were exploratory.
+- Only 17 large molecules were present in the validation set.
+- Repeated model selection on the same validation partition
+  may produce optimistic validation estimates.
+- The observed associations do not establish causality.
+- The four-layer model has not been evaluated on the
+  testing partition.
+
+---
+
+## Updated Preliminary Model Selection
+
+The four-layer GAT (E19) is the best observed preliminary
+configuration based on validation RMSE and MAE on the
+original dataset partition.
+
+| Metric | E19 |
+|---|---:|
+| Validation RMSE | 0.6581 |
+| Validation MAE | 0.4547 |
+| Validation R2 | 0.9160 |
+| Trainable parameters | 13633 |
+| Test performance | Not evaluated |
+
+The existing RQ1 dashboard continues to use the previously
+evaluated two-layer GAT reference model.
+
+The final project architecture, dataset partition, training
+configuration and shared checkpoint remain subject to the
+instructors' specifications.
+
+No final model replacement has been made.
+
+---
+
+## Additional Reproducibility Files
+
+### Source Code
+
+- src/train_split_comparison.py
+- src/evaluate_split_comparison.py
+- src/model_deep.py
+- src/train_depth_comparison.py
+- src/analyze_depth_comparison.py
+
+### Experimental Results
+
+- experiments/split_comparison/
+- experiments/split_comparison/final_evaluation/
+- experiments/depth_comparison/
+
+### Local Checkpoints
+
+- checkpoints/split_comparison/
+- checkpoints/depth_comparison/
+
+Binary model checkpoints and generated graph datasets
+are retained locally and excluded from Git tracking.
+
+### Execution Commands
+
+    python src/train_split_comparison.py --split random123
+    python src/train_split_comparison.py --split scaffold42
+    python src/evaluate_split_comparison.py
+    python src/train_depth_comparison.py
+    python src/analyze_depth_comparison.py
+
+These commands document the experimental workflow.
+Existing completed experiments should not be rerun unless
+an intentional reproduction is required.
+
+---
+
+## Four-Layer GAT Architecture (E19)
+
+![Four-layer GAT architecture](experiments/figures/gat4_architecture.png)
+
+**Figure:** Four-layer graph attention network for molecular
+solubility regression, with combined mean, sum and max pooling.
+
+The architecture represents the best preliminary validation
+model. Its test performance has not been evaluated.
+
