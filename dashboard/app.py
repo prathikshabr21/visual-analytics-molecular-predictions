@@ -19,11 +19,13 @@ st.set_page_config(
 ROOT = Path(__file__).resolve().parent.parent
 
 DATA = ROOT / "experiments/dashboard_data"
+SELECTED_DATA = DATA / "selected_model"
+FINAL_DEPTH = ROOT / "experiments/depth_comparison/final_evaluation"
 ASSETS = ROOT / "dashboard/assets/molecules"
 
-# Provisional experimental configuration
+# Selected Task 1 experimental configuration
 
-MODEL = "GAT"
+MODEL = "GAT4"
 SEED = 42
 SPLIT = "Testing"
 SPLIT_METHOD = "Original random split"
@@ -66,13 +68,18 @@ RANGE_ORDER = [
 ]
 
 MODEL_SETTINGS = {
-    "Architecture": MODEL,
+    "Experiment": "E19",
+    "Architecture": "Four-layer GAT",
     "Training seed": str(SEED),
     "Atomic input features": "6",
-    "Message-passing layers": "2",
+    "Edge input features": "0",
+    "Message-passing layers": "4",
     "Hidden dimension": "64",
-    "Attention heads": "4 in first layer",
+    "Attention heads": "4, 1, 1, 1",
+    "Trainable parameters": "13,633",
+    "Activation": "ReLU",
     "Graph pooling": "Mean + Sum + Max",
+    "Graph representation": "192 features",
     "Optimizer": "Adam",
     "Loss function": "Mean Squared Error",
     "Learning rate": "0.001",
@@ -80,12 +87,27 @@ MODEL_SETTINGS = {
     "Batch size": "32",
     "Maximum epochs": "300",
     "Early stopping patience": "40",
-    "Best checkpoint epoch": "170",
+    "Best checkpoint epoch": "173",
+    "Epochs completed": "213",
     "Checkpoint selection": "Minimum validation RMSE",
     "Model selection partition": "Validation",
     "Final evaluation partition": "Testing",
-    "Dataset split": SPLIT_METHOD
+    "Dataset split": SPLIT_METHOD,
+    "Device": "CPU",
+    "Test evaluation": "Completed"
 }
+
+REFERENCE_SETTINGS = MODEL_SETTINGS.copy()
+
+REFERENCE_SETTINGS.update({
+    "Experiment": "E11",
+    "Architecture": "Two-layer GAT",
+    "Message-passing layers": "2",
+    "Attention heads": "4, 1",
+    "Trainable parameters": "5,057",
+    "Best checkpoint epoch": "170",
+    "Epochs completed": "210"
+})
 
 
 # ==================================================
@@ -100,11 +122,11 @@ def load_data(model, seed, split):
     )
 
     predictions = pd.read_csv(
-        DATA / "all_split_predictions.csv"
+        SELECTED_DATA / "predictions.csv"
     )
 
     metrics = pd.read_csv(
-        DATA / "all_split_metrics.csv"
+        SELECTED_DATA / "metrics.csv"
     )
 
     selected = predictions[
@@ -224,6 +246,29 @@ r2 = (
 )
 
 mean_bias = data["error"].mean()
+
+# Confirm that the interactive data matches E19.
+
+expected_summary = pd.read_csv(
+    FINAL_DEPTH / "E19_final_summary.csv"
+).iloc[0]
+
+if (
+    len(data) != 113
+    or set(data["experiment"]) != {"E19"}
+    or set(data["model"]) != {"GAT4"}
+    or abs(rmse - expected_summary["test_rmse"]) > 1e-5
+    or abs(mae - expected_summary["test_mae"]) > 1e-5
+    or abs(r2 - expected_summary["test_r2"]) > 1e-5
+):
+
+    st.error(
+        "Selected model predictions do not match "
+        "the verified E19 evaluation."
+    )
+
+    st.stop()
+
 
 
 # ==================================================
@@ -729,7 +774,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.write(
-    f"Architecture: {MODEL}"
+    "Architecture: Four-layer GAT (E19)"
 )
 
 st.sidebar.write(
@@ -749,8 +794,8 @@ st.sidebar.caption(
 )
 
 st.sidebar.caption(
-    "Provisional checkpoint pending "
-    "shared experimental configuration."
+    "Selected Task 1 model. Shared configuration "
+    "for subsequent tasks remains pending."
 )
 
 
@@ -881,7 +926,7 @@ if page == "Project Overview":
     # Performance across all partitions
 
     st.subheader(
-        "Predictive Performance"
+        "Selected Model Predictive Performance"
     )
 
     performance = split_metrics[
@@ -942,18 +987,340 @@ if page == "Project Overview":
 
     st.divider()
 
+
+    # Validation performance comparison
+
+    st.subheader(
+        "Validation Predictive Performance"
+    )
+
+    st.markdown("**Two-layer GAT (E11)**")
+
+    a, b, c, d = st.columns(4)
+
+    a.metric("Validation molecules", "113")
+    b.metric("RMSE", "0.7346")
+    c.metric("MAE", "0.5373")
+    d.metric("R²", "0.8953")
+
+    st.markdown("**Four-layer GAT (E19)**")
+
+    a, b, c, d = st.columns(4)
+
+    a.metric("Validation molecules", "113")
+
+    b.metric(
+        "RMSE",
+        "0.6581",
+        "-10.41%",
+        delta_color="inverse"
+    )
+
+    c.metric(
+        "MAE",
+        "0.4547",
+        "-15.38%",
+        delta_color="inverse"
+    )
+
+    d.metric(
+        "R²",
+        "0.9160",
+        "+0.0207"
+    )
+
+    st.caption(
+        "Both architectures were evaluated on the "
+        "same 113 validation molecules. RMSE and MAE "
+        "are expressed in logS units."
+    )
+
+    st.markdown(
+        "**Selected Task 1 architecture: "
+        "Four-layer GAT (E19)**"
+    )
+
+    st.write(
+        "The four-layer architecture achieved lower "
+        "validation errors and improved predictions "
+        "for 68 of the 113 validation molecules. "
+        "The subsequent held-out evaluation also showed lower RMSE and MAE than the two-layer reference."
+    )
+
+    st.divider()
+
+    st.subheader(
+        "Model Selection and Architecture Comparison"
+    )
+
+    with st.expander("Detailed Architecture and Performance Comparison"):
+        # Architecture comparison
+
+
+
+        st.write(
+            "Two-layer and four-layer Graph Attention Networks "
+            "were compared using the same original dataset "
+            "partition and training seed."
+        )
+
+        comparison = pd.DataFrame({
+            "Metric": [
+                "Message-passing layers",
+                "Trainable parameters",
+                "Training RMSE",
+                "Training MAE",
+                "Validation RMSE",
+                "Validation MAE",
+                "Validation R²",
+                "Test RMSE",
+                "Test MAE",
+                "Test R²"
+            ],
+            "Two-layer GAT (E11)": [
+                "2", "5,057", "0.6523", "0.4836",
+                "0.7346", "0.5373", "0.8953",
+                "0.7792", "0.5319", "0.8574"
+            ],
+            "Four-layer GAT (E19)": [
+                "4", "13,633", "0.5269", "0.3878",
+                "0.6581", "0.4547", "0.9160",
+                "0.7332", "0.5069", "0.8737"
+            ]
+        })
+
+        st.dataframe(
+            comparison,
+            hide_index=True,
+            width="stretch"
+        )
+
+        a, b, c = st.columns(3)
+
+        a.metric(
+            "Validation RMSE",
+            "0.6581",
+            "-10.41%",
+            delta_color="inverse"
+        )
+
+        b.metric(
+            "Validation MAE",
+            "0.4547",
+            "-15.38%",
+            delta_color="inverse"
+        )
+
+        c.metric(
+            "Improved predictions",
+            "68 / 113"
+        )
+
+        depth_results = pd.DataFrame({
+            "Metric": [
+                "Validation RMSE",
+                "Validation RMSE",
+                "Validation MAE",
+                "Validation MAE",
+                "Test RMSE",
+                "Test RMSE",
+                "Test MAE",
+                "Test MAE"
+            ],
+            "Architecture": [
+                "Two-layer GAT",
+                "Four-layer GAT"
+            ] * 4,
+            "Error": [
+                0.7346, 0.6581,
+                0.5373, 0.4547,
+                0.7792, 0.7332,
+                0.5319, 0.5069
+            ]
+        })
+
+        depth_fig = px.bar(
+            depth_results,
+            x="Metric",
+            y="Error",
+            color="Architecture",
+            barmode="group",
+            text="Error",
+            color_discrete_map={
+                "Two-layer GAT": "#64748B",
+                "Four-layer GAT": "#0D9488"
+            }
+        )
+
+        depth_fig.update_traces(
+            texttemplate="%{text:.4f}",
+            textposition="outside"
+        )
+
+        depth_fig.update_layout(
+            height=350,
+            yaxis_title="Error (logS units)",
+            xaxis_title=None,
+            legend_title=None,
+            margin=dict(l=20, r=20, t=30, b=20)
+        )
+
+        depth_fig.update_yaxes(
+            range=[0, 0.90]
+        )
+
+        st.plotly_chart(
+            depth_fig,
+            width="stretch"
+        )
+
+        st.markdown(
+            "**Selected Task 1 architecture: "
+            "Four-layer GAT (E19)**"
+        )
+
+        st.write(
+            "The four-layer GAT achieved lower validation "
+            "RMSE and MAE and improved predictions for "
+            "68 of the 113 validation molecules. Additional "
+            "message-passing layers allow information to "
+            "propagate across larger molecular neighborhoods."
+        )
+
+        with st.container():
+
+            st.markdown("**Two-layer GAT**")
+
+            st.markdown(
+                "Molecular graph → GAT 1 → GAT 2 → "
+                "Combined pooling → Linear regression"
+            )
+
+            st.markdown("**Four-layer GAT**")
+
+            st.markdown(
+                "Molecular graph → GAT 1 → GAT 2 → "
+                "GAT 3 → GAT 4 → Combined pooling → "
+                "Linear regression"
+            )
+
+
+            st.markdown(
+                "**Molecular-size analysis — validation partition**"
+            )
+
+            size_results = pd.DataFrame({
+                "Molecular size": [
+                    "Small (1-10 atoms)",
+                    "Medium (11-20 atoms)",
+                    "Large (21+ atoms)"
+                ],
+                "Molecules": [47, 49, 17],
+                "Two-layer RMSE": [
+                    0.5573, 0.7674, 1.0153
+                ],
+                "Four-layer RMSE": [
+                    0.4770, 0.6405, 1.0333
+                ],
+                "RMSE reduction (%)": [
+                    14.41, 16.55, -1.78
+                ]
+            })
+
+            st.dataframe(
+                size_results,
+                hide_index=True,
+                width="stretch"
+            )
+
+            st.write(
+                "Increasing depth improved validation RMSE "
+                "for small and medium-sized molecules. "
+                "For larger molecules, RMSE increased "
+                "slightly despite an improvement in MAE."
+            )
+
+            st.caption(
+                "This comparison is exploratory because "
+                "the deeper model also has more parameters "
+                "and only one training seed was investigated."
+            )
+
+        st.info(
+            "E19 was selected based on validation RMSE. "
+            "The frozen checkpoint subsequently achieved "
+            "lower test RMSE and MAE than E11. "
+            "All interactive prediction analyses now "
+            "use the selected four-layer GAT."
+        )
+
+        st.caption(
+            "On the testing partition, 55 molecules "
+            "improved and 58 deteriorated. Despite fewer "
+            "individual improvements, the overall RMSE "
+            "and MAE decreased."
+        )
+
+        st.divider()
+
+
     # Final held-out performance
 
     st.subheader(
         "Held-out Predictive Performance"
     )
 
-    display_metrics()
+    st.markdown("**Two-layer GAT (E11) — Reference**")
+
+    a, b, c, d = st.columns(4)
+
+    a.metric("Test molecules", 113)
+    b.metric("RMSE", "0.7792")
+    c.metric("MAE", "0.5319")
+    d.metric("R²", "0.8574")
+
+    st.markdown("**Four-layer GAT (E19) — Selected model**")
+
+    a, b, c, d = st.columns(4)
+
+    a.metric("Test molecules", len(data))
+
+    b.metric(
+        "RMSE",
+        f"{rmse:.4f}",
+        "-5.91%",
+        delta_color="inverse"
+    )
+
+    c.metric(
+        "MAE",
+        f"{mae:.4f}",
+        "-4.70%",
+        delta_color="inverse"
+    )
+
+    d.metric(
+        "R²",
+        f"{r2:.4f}",
+        "+0.0163"
+    )
 
     st.caption(
-        "The following dashboard sections investigate "
-        "prediction errors on the testing partition "
-        "of the selected checkpoint."
+        "Both architectures were evaluated on the same "
+        "113 test molecules. E19 was selected using "
+        "validation RMSE before its test evaluation."
+    )
+
+    st.write(
+        "The four-layer GAT achieved lower aggregate "
+        "test errors without retraining or modifying "
+        "the selected checkpoint."
+    )
+
+    st.caption(
+        "All subsequent dashboard pages investigate "
+        "the testing predictions of the four-layer "
+        "GAT checkpoint E19."
     )
 
     st.divider()
@@ -965,18 +1332,26 @@ if page == "Project Overview":
     ):
 
         configuration = pd.DataFrame({
-            "Parameter": list(
-                MODEL_SETTINGS.keys()
-            ),
-            "Value": list(
-                MODEL_SETTINGS.values()
-            )
+            "Parameter": list(MODEL_SETTINGS.keys()),
+            "Two-layer GAT (E11)": [
+                REFERENCE_SETTINGS[key]
+                for key in MODEL_SETTINGS
+            ],
+            "Four-layer GAT (E19)": [
+                MODEL_SETTINGS[key]
+                for key in MODEL_SETTINGS
+            ]
         })
 
         st.dataframe(
             configuration,
             hide_index=True,
             width="stretch"
+        )
+
+        st.caption(
+            "E19 is the selected Task 1 model. "
+            "E11 is retained only as an experimental reference."
         )
 
     # Limitations
@@ -986,22 +1361,37 @@ if page == "Project Overview":
     ):
 
         st.write(
-            "The current analysis uses a provisional "
-            "GAT checkpoint evaluated on the original "
-            "random dataset split."
+            "The four-layer GAT achieved the lowest "
+            "observed validation errors and lower test "
+            "errors than E11. However, the depth comparison "
+            "used one training seed and increased model "
+            "capacity as well as message-passing depth. "
+            "The improvement cannot be attributed to "
+            "depth alone."
         )
 
         st.write(
-            "The original random split has already "
-            "been evaluated. Further model selection "
-            "must not be based on its test results."
+            "Generalization to external molecular "
+            "datasets has not been established."
+        )
+
+
+        st.write(
+            "The current analysis uses the selected "
+            "four-layer GAT checkpoint E19, evaluated "
+            "on the original random dataset split."
         )
 
         st.write(
-            "Scaffold-based evaluation remains pending. "
-            "This experiment will investigate "
-            "generalization to molecular structures "
-            "with unseen scaffolds."
+            "The original test partition was previously "
+            "examined for other architectures. It is not "
+            "a completely untouched external evaluation. "
+            "No further model tuning should be based "
+            "on these test results."
+        )
+
+        st.write(
+            "Alternative random and scaffold-based evaluations were conducted using the two-layer GAT. The scaffold-separated partition produced higher test errors than both random partitions. Only one scaffold partition was investigated, and the scaffold extraction workaround has not been independently validated. These results do not establish scaffold generalization for E19."
         )
 
         st.write(
@@ -1020,6 +1410,11 @@ elif page == "Prediction Analysis":
 
     st.title(
         "Prediction Analysis"
+    )
+
+    st.caption(
+        "Selected model: Four-layer GAT (E19) | "
+        "Original random split | 113 test molecules"
     )
 
     st.caption(
@@ -1214,6 +1609,11 @@ elif page == "Molecular Property Analysis":
     )
 
     st.caption(
+        "Selected model: Four-layer GAT (E19) | "
+        "Original random split | 113 test molecules"
+    )
+
+    st.caption(
         "Associations between molecular "
         "descriptors and prediction errors"
     )
@@ -1368,6 +1768,11 @@ elif page == "Molecular Explorer":
 
     st.title(
         "Molecular Explorer"
+    )
+
+    st.caption(
+        "Selected model: Four-layer GAT (E19) | "
+        "Original random split | 113 test molecules"
     )
 
     st.caption(
@@ -1666,7 +2071,7 @@ elif page == "RQ1 Key Findings":
     )
 
     st.caption(
-        f"Model: {MODEL} | "
+        "Model: Four-layer GAT (E19) | "
         f"Seed: {SEED} | "
         f"Evaluation: {SPLIT_METHOD}"
     )
@@ -2125,9 +2530,9 @@ elif page == "RQ1 Key Findings":
         st.write(
             "The higher-error example is structurally "
             "larger than the lower-error example. "
-            "This is consistent with the observed "
-            "positive associations between molecular "
-            "size and prediction error."
+            "Compare this observation with the descriptor "
+            "correlations above before drawing conclusions "
+            "about molecular size and prediction error."
         )
 
     st.caption(
@@ -2154,9 +2559,12 @@ elif page == "RQ1 Key Findings":
     )
 
     st.write(
-        "The reported observations describe a "
-        "single reference checkpoint evaluated "
-        "on the original random dataset split."
+        "The reported observations describe the "
+        "selected four-layer GAT checkpoint E19, "
+        "evaluated on the original random dataset split. "
+        "The depth comparison uses one training seed, "
+        "and the original test partition was previously "
+        "examined for other architectures."
     )
 
     st.write(
@@ -2167,9 +2575,7 @@ elif page == "RQ1 Key Findings":
     )
 
     st.write(
-        "Scaffold-based evaluation will investigate "
-        "generalization to molecular structures "
-        "with unseen scaffolds."
+        "Alternative random and scaffold-based evaluations were conducted using the two-layer GAT. The scaffold-separated partition produced higher test errors than both random partitions. Only one scaffold partition was investigated, and the scaffold extraction workaround has not been independently validated. These results do not establish scaffold generalization for E19."
     )
 
     st.write(

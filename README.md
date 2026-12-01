@@ -233,7 +233,7 @@ GAT is the recommended candidate architecture based on its mean validation RMSE 
 
 The difference between GAT and GINE is small and does not establish statistical superiority.
 
-The dashboard uses GAT with training seed 42 as its default reference model. Final shared checkpoint selection remains subject to project discussion.
+The dashboard uses the four-layer GAT (E19) with training seed 42 as the selected Task 1 model. Final shared checkpoint selection remains subject to project discussion.
 
 ## 9. Interactive Visual Analytics Dashboard
 
@@ -559,8 +559,8 @@ the original dataset partition and other training settings.
 | Validation RMSE | 0.7346 | 0.6581 |
 | Validation MAE | 0.5373 | 0.4547 |
 | Validation R2 | 0.8953 | 0.9160 |
-| Test RMSE | 0.7792 | Not evaluated |
-| Test MAE | 0.5319 | Not evaluated |
+| Test RMSE | 0.7792 | 0.7332 |
+| Test MAE | 0.5319 | 0.5069 |
 
 The four-layer architecture achieved a 10.41% reduction
 in validation RMSE and a 15.38% reduction in validation MAE
@@ -590,11 +590,11 @@ and shares the repeatedly used validation partition.
 
 ### Current Model Status
 
-- Best preliminary validation model: Four-layer GAT (E19).
+- Selected Task 1 model: Four-layer GAT (E19), selected based on validation RMSE.
 - Validation RMSE: 0.6581 logS units.
 - Validation MAE: 0.4547 logS units.
 - Validation R2: 0.9160.
-- Dashboard reference model: Two-layer GAT (E11).
+- Dashboard selected model: Four-layer GAT (E19). E11 is retained for experimental comparison.
 - Four-layer test evaluation: Not performed.
 - Final shared model: Subject to instructor specifications.
 

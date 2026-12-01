@@ -42,3 +42,16 @@ dashboard/app_before_simplification.py
 dashboard/app_v3.py
 # Local dashboard backup
 dashboard/app_before_v3_deployment.py
+
+# Local dashboard development versions
+dashboard/app_v4.py
+dashboard/app_v5.py
+dashboard/app_before_v3_deployment.py
+src/update_dashboard_v4.py
+src/refine_dashboard_v4.py
+
+# Temporary dashboard development files
+dashboard/app_v5_backup.py
+dashboard/app_v6.py
+src/update_dashboard_v6.py
+src/finalize_documentation.py

@@ -233,7 +233,7 @@ GAT is the recommended candidate architecture based on its mean validation RMSE 
 
 The difference between GAT and GINE is small and does not establish statistical superiority.
 
-The dashboard uses GAT with training seed 42 as its default reference model. Final shared checkpoint selection remains subject to project discussion.
+The dashboard uses the four-layer GAT (E19) with training seed 42 as the selected Task 1 model. Final shared checkpoint selection remains subject to project discussion.
 
 ## 9. Interactive Visual Analytics Dashboard
 
